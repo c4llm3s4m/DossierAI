@@ -710,9 +710,11 @@ class DeterministicReportParser {
         val tokens = h.split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.toSet()
         return when {
             h.contains("status") || h.contains("health") || h.contains("severity") ||
-                h.contains("verdict") || h.contains("decision") || h.contains("stability") ->
+                h.contains("verdict") || h.contains("decision") || h.contains("stability") ||
+                h == "op state" || h == "research state" || h == "state" ->
                 ColumnSemantic.STATUS_BADGE
-            h == "n" || h.contains("sample") || h.contains("trades") || h.contains("count") || h.contains("obs") ->
+            h == "n" || h.startsWith("n (") || h.contains("sample") ||
+                h.contains("trades") || h.contains("count") || h.contains("obs") ->
                 ColumnSemantic.SAMPLE_COUNT
             h.contains("drawdown") || h == "dd" || h == "dd%" || h.contains("max dd") ||
                 h.contains("maxdd") || h.contains("mdd") || "dd" in tokens ||
@@ -722,6 +724,7 @@ class DeterministicReportParser {
                 h.contains("edge") || h == "mean%" || h == "avg%" || h == "mean" || h == "avg" ||
                 h.contains("rawmean") || h.contains("winsor") || h == "sum%" ||
                 h == "gross%" || h == "net%" || h.contains("uplift") ||
+                h == "is mean" || h == "oos delta" ||
                 h.endsWith("mean%") || h.endsWith("roe%") ->
                 ColumnSemantic.PNL_PERCENT
             h in MONOSPACE_LOGIC_HEADERS || tokens.any { it in MONOSPACE_LOGIC_HEADERS } ->
@@ -729,17 +732,26 @@ class DeterministicReportParser {
             h in TEXT_TITLE_HEADERS || tokens.any { it in TEXT_TITLE_HEADERS } ->
                 ColumnSemantic.TEXT
             sampleCells.any {
-                val u = it.uppercase().trim().trim('[', ']')
-                u == "HEALTHY" || u == "WARNING" || u == "CRITICAL" || u == "PASS" || u == "FAIL" ||
-                    u == "WATCH" || u == "BLEEDING" || u == "DISABLED" ||
-                    u == "PROMOTE_CANDIDATE" || u == "RETEST" || u == "REJECT"
+                val u = it.uppercase().trim().trim('[', ']', '`')
+                u == "HEALTHY" || u == "ACTIVE_HEALTHY" || u == "WARNING" || u == "CRITICAL" ||
+                    u == "PASS" || u == "FAIL" || u == "WATCH" || u == "DEGRADING" ||
+                    u == "BLEEDING" || u == "ACTIVE_BLEEDING" || u == "DISABLED" ||
+                    u == "NO_DATA" || u == "NOT_EVALUABLE" || u == "SURVIVED_OOS" ||
+                    u == "WEAKENED_OOS" || u == "FAILED_OOS" || u == "INSUFFICIENT_OOS_DATA" ||
+                    u == "PROMOTE_CANDIDATE" || u == "ADVANCE_TO_VALIDATION" ||
+                    u == "RETEST" || u == "REJECT"
             } -> ColumnSemantic.STATUS_BADGE
             else -> ColumnSemantic.TEXT
         }
     }
 
     private fun extractNumber(raw: String): Double? {
-        val cleaned = raw.trim()
+        val trimmed = raw.trim().replace("*", "")
+        val sampleMatch = N_WITH_EFF_REGEX.matchEntire(trimmed)
+        if (sampleMatch != null) {
+            return sampleMatch.groupValues[1].toDoubleOrNull()
+        }
+        val cleaned = trimmed
             .removePrefix("N=")
             .removePrefix("n=")
             .replace(",", "")
@@ -754,17 +766,20 @@ class DeterministicReportParser {
         val upperLabel = label.uppercase()
 
         if (upperVal.contains("CRITICAL") || upperVal.contains("FAIL") || upperVal.contains("BREACH") ||
-            upperVal.contains("SEVERE") || upperVal.contains("DEGRADED") || upperVal.contains("WARNING") ||
+            upperVal.contains("SEVERE") || upperVal.contains("DEGRAD") || upperVal.contains("WARNING") ||
             upperVal.contains("BLEEDING") || upperVal.contains("REJECT") || upperVal.contains("OOS_DEGRADATION") ||
             upperVal.contains("DETERIORATING_EDGE") || upperVal.contains("TOXIC_CONCENTRATION") ||
             upperVal.contains("EXECUTION_DRAG") || upperVal.contains("COST_EROSION") ||
+            upperVal.contains("WEAKENED_OOS") || upperVal.contains("OUTLIER_SENSITIVE") ||
+            upperVal.contains("DEPENDENCE_WARNING") ||
             upperLabel.contains("WEAKNESS") || upperLabel.contains("NEWLY BLEEDING") ||
             upperLabel.contains("TOXIC_CONCENTRATION") || upperLabel.contains("CONCENTRATION_WARNING")
         ) {
             return Sentiment.NEGATIVE
         }
         if (upperVal.contains("HEALTHY") || upperVal.contains("PASS") || upperVal.contains("OPTIMAL") ||
-            upperVal.contains("ACTIVE") || upperVal.contains("CLEAR") ||
+            upperVal.contains("ACTIVE_HEALTHY") || upperVal.contains("CLEAR") ||
+            upperVal.contains("SURVIVED_OOS") || upperVal.contains("ADVANCE_TO_VALIDATION") ||
             upperVal.contains("PROMOTE_CANDIDATE") || upperVal.contains("STABLE_EDGE") ||
             upperVal.contains("IMPROVING_EDGE") || upperLabel.contains("STRENGTH") ||
             upperLabel.contains("NEWLY HEALTHY") || upperLabel.contains("CANDIDATE EXPERIMENT")
@@ -812,9 +827,11 @@ class DeterministicReportParser {
     private companion object {
         val TEXT_TITLE_HEADERS = setOf(
             "rule", "candidate", "portfolio", "dimension", "slice",
-            "symbol", "matrix", "incumbent", "reason", "side"
+            "symbol", "matrix", "incumbent", "reason", "side",
+            "entity", "finding", "evidence", "risk", "next action", "flags"
         )
         val MONOSPACE_LOGIC_HEADERS = setOf("logic", "condition", "conditions", "expression", "predicate")
+        val N_WITH_EFF_REGEX = Regex("""^(\d+)\s*\(\s*\d+\s*\)$""")
         val BOOLEAN_COMPARISON_REGEX = Regex("""[A-Za-z0-9_]+\s*(?:==|!=|>=|<=|=|>|<)\s*[A-Za-z0-9_.-]+""")
         val TRAILING_BENCHMARK_HEADING_REGEX = Regex("""(?i)(?:^|[\s\u00A0]+)#*[\s\u00A0]*\bBenchmark Candidates\b[\s\u00A0]*:?[\s\u00A0]*$""")
         val ZERO_SAMPLE_WIN_REGEX = Regex("""\bn\s*=\s*0\s*,\s*(?:[-–—]\s*)?(?=win\b)""", RegexOption.IGNORE_CASE)

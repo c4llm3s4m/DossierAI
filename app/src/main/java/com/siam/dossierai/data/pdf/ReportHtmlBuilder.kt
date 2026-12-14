@@ -597,6 +597,7 @@ class ReportHtmlBuilder {
                         }
                         sb.append(escapeHtml(display))
                     }
+                    ColumnSemantic.TEXT -> sb.append(formatTextWithInlineBadges(cell.rawText, isLowSampleRow = isLowSample))
                     else -> sb.append(escapeHtml(cell.rawText))
                 }
                 sb.append("</td>")
@@ -686,47 +687,87 @@ class ReportHtmlBuilder {
     }
 
     private fun renderStatusBadge(raw: String, isLowSampleRow: Boolean = false): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "--") {
+            return escapeHtml(raw)
+        }
         if (isLowSampleRow) {
             return """<span class="badge badge-gray">${escapeHtml(raw)}</span>"""
         }
-        val upper = raw.uppercase().trim().trim('[', ']')
+        val upper = trimmed.uppercase().trim('[', ']')
         val badgeClass = when {
-            upper == "HEALTHY" || upper == "PROMOTE_CANDIDATE" ||
-                upper == "STABLE_EDGE" || upper == "IMPROVING_EDGE" ||
-                upper.contains("HEALTHY") || upper.contains("PASS") ||
+            upper == "ACTIVE_HEALTHY" || upper == "HEALTHY" || upper == "STABLE_EDGE" ||
+                upper == "IMPROVING_EDGE" || upper == "SURVIVED_OOS" ||
+                upper == "PROMOTE_CANDIDATE" || upper.contains("PASS") ||
                 upper == "OK" || upper.contains("OPTIMAL") ->
-                if (upper == "HEALTHY" || upper.contains("PASS") || upper == "OK" || upper.contains("OPTIMAL")) {
+                if (upper == "HEALTHY" || upper == "ACTIVE_HEALTHY" || upper.contains("PASS") || upper == "OK" || upper.contains("OPTIMAL")) {
                     "badge-green badge-healthy"
                 } else {
                     "badge-green"
                 }
 
-            upper == "WATCH" || upper == "RETEST" || upper == "REGIME_DEPENDENT" ||
+            upper == "WATCH" || upper == "ADVANCE_TO_VALIDATION" || upper == "RETEST" ||
+                upper == "REGIME_DEPENDENT" || upper == "WEAKENED_OOS" ||
+                upper == "OUTLIER_SENSITIVE" || upper == "DEPENDENCE_WARNING" ||
                 upper == "CONCENTRATION_WARNING" || upper == "TOXIC_CONCENTRATION" ||
                 upper == "EXECUTION_DRAG" || upper == "COST_EROSION" ||
                 upper.contains("WARN") || upper.contains("CAUTION") ->
-                if (upper.contains("WARN") && upper != "CONCENTRATION_WARNING") {
+                if (upper.contains("WARN") &&
+                    upper != "CONCENTRATION_WARNING" &&
+                    upper != "DEPENDENCE_WARNING"
+                ) {
                     "badge-amber badge-warning"
                 } else {
                     "badge-amber"
                 }
 
-            upper == "BLEEDING" || upper == "CRITICAL" || upper == "REJECT" ||
-                upper == "DETERIORATING_EDGE" || upper == "OOS_DEGRADATION" ||
+            upper == "ACTIVE_BLEEDING" || upper == "BLEEDING" || upper == "CRITICAL" ||
+                upper == "DEGRADING" || upper == "REJECT" ||
+                upper == "DETERIORATING_EDGE" || upper == "FAILED_OOS" ||
+                upper == "OOS_DEGRADATION" ||
                 upper.contains("CRIT") || upper.contains("FAIL") ||
                 upper.contains("BREACH") || upper.contains("ERROR") ->
-                if (upper.contains("CRIT") || upper.contains("FAIL") || upper.contains("BREACH") || upper.contains("ERROR")) {
+                if (upper == "CRITICAL" || upper.contains("CRIT") ||
+                    (upper.contains("FAIL") && upper != "FAILED_OOS") ||
+                    upper.contains("BREACH") || upper.contains("ERROR")
+                ) {
                     "badge-red badge-critical"
                 } else {
                     "badge-red"
                 }
 
-            upper == "DISABLED" || upper == "INSUFFICIENT_SAMPLE" || upper == "LOW_SAMPLE" ->
+            upper == "DISABLED" || upper == "NO_DATA" || upper == "NOT_EVALUABLE" ||
+                upper == "INSUFFICIENT_SAMPLE" || upper == "INSUFFICIENT_OOS_DATA" ||
+                upper == "LOW_SAMPLE" ->
                 "badge-gray"
 
             else -> "badge-gray badge-neutral"
         }
         return """<span class="badge $badgeClass">${escapeHtml(raw)}</span>"""
+    }
+
+    private fun formatTextWithInlineBadges(text: String, isLowSampleRow: Boolean): String {
+        if (!text.contains('[')) return escapeHtml(text)
+        val matches = INLINE_TAG_REGEX.findAll(text).toList()
+        if (matches.isEmpty()) return escapeHtml(text)
+        val out = StringBuilder(text.length + 32)
+        var cursor = 0
+        for (match in matches) {
+            if (match.range.first > cursor) {
+                out.append(escapeHtml(text.substring(cursor, match.range.first)))
+            }
+            val token = match.groupValues[1]
+            if (token in KNOWN_INLINE_TAGS) {
+                out.append(renderStatusBadge(match.value, isLowSampleRow = isLowSampleRow))
+            } else {
+                out.append(escapeHtml(match.value))
+            }
+            cursor = match.range.last + 1
+        }
+        if (cursor < text.length) {
+            out.append(escapeHtml(text.substring(cursor)))
+        }
+        return out.toString()
     }
 
     private fun highlightLogicOperators(expr: String): String {
@@ -756,5 +797,19 @@ class ReportHtmlBuilder {
                 }
             }
         }
+    }
+
+    private companion object {
+        val INLINE_TAG_REGEX = Regex("""\[([A-Z0-9_]+)]""")
+        val KNOWN_INLINE_TAGS = setOf(
+            "ACTIVE_HEALTHY", "HEALTHY", "STABLE_EDGE", "IMPROVING_EDGE", "SURVIVED_OOS",
+            "WATCH", "ADVANCE_TO_VALIDATION", "RETEST", "REGIME_DEPENDENT", "WEAKENED_OOS",
+            "OUTLIER_SENSITIVE", "DEPENDENCE_WARNING", "CONCENTRATION_WARNING",
+            "TOXIC_CONCENTRATION", "EXECUTION_DRAG", "COST_EROSION",
+            "ACTIVE_BLEEDING", "BLEEDING", "CRITICAL", "DEGRADING", "REJECT",
+            "DETERIORATING_EDGE", "FAILED_OOS", "OOS_DEGRADATION",
+            "DISABLED", "NO_DATA", "NOT_EVALUABLE", "INSUFFICIENT_SAMPLE",
+            "INSUFFICIENT_OOS_DATA", "LOW_SAMPLE"
+        )
     }
 }

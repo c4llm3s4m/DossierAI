@@ -980,6 +980,582 @@ class PipelineUnitTest {
         }
     """.trimIndent()
 
+    @Test
+    fun diagnosticSnapshotParser_deserializesExactPerpRadarAnalyzerSchema_withNestedConfidenceAndIsOos() {
+        val realSnapshotJson = samplePerpRadarAnalyzerExactSnapshotJson()
+        assertTrue(DiagnosticSnapshotParser.isDiagnosticSnapshotJson(realSnapshotJson))
+        assertTrue(parser.canParse(realSnapshotJson))
+        assertEquals("Deterministic Snapshot v1 Fast-Path", parser.resolveFastPathEngineLabel(realSnapshotJson))
+
+        val doc = parser.parse(realSnapshotJson)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)", doc.title)
+        val subtitle = doc.subtitle!!
+        assertTrue(subtitle.contains("Calculator 2.1.0"))
+        assertTrue(subtitle.contains("Delta +18 resolved"))
+
+        assertEquals(6, doc.kpis.size)
+        assertEquals("[DEGRADING]", doc.kpis[0].value)
+        assertTrue(doc.kpis[4].value.contains("PF 2.18"))
+        assertTrue(doc.kpis[4].value.contains("+1.45%"))
+        assertTrue(doc.kpis[5].value.contains("+1.62% (n=48)"))
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        val rulesTable = tables.first { it.heading == "2. Active Rules Performance & Signal-vs-Bot Attribution" }
+        assertEquals(3, rulesTable.rows.size)
+        assertEquals("[ACTIVE_HEALTHY]", rulesTable.rows[0][0].rawText)
+        assertEquals("120 (88)", rulesTable.rows[0][3].rawText)
+        assertEquals(120.0, rulesTable.rows[0][3].numericValue!!, 0.001)
+        assertTrue(rulesTable.rows[0][1].rawText.contains("[OUTLIER_SENSITIVE]"))
+        assertTrue(rulesTable.rows[0][8].rawText.contains("[SURVIVED_OOS]"))
+
+        // N = 0 NO_DATA rule must emit "--" across numeric cells and never green
+        val noDataRow = rulesTable.rows[1]
+        assertEquals("[NO_DATA]", noDataRow[0].rawText)
+        assertEquals("0 (0)", noDataRow[3].rawText)
+        assertEquals(0.0, noDataRow[3].numericValue!!, 0.001)
+        assertEquals("--", noDataRow[4].rawText)
+        assertEquals("--", noDataRow[5].rawText)
+        assertEquals("--", noDataRow[6].rawText)
+        assertEquals("--", noDataRow[7].rawText)
+        assertEquals("--", noDataRow[8].rawText)
+        assertEquals("[NOT_EVALUABLE]", noDataRow[9].rawText)
+
+        assertEquals("[ACTIVE_BLEEDING]", rulesTable.rows[2][0].rawText)
+
+        val candidatesTable = tables.first { it.heading == "3B. Incumbent vs. Challenger Candidates" }
+        assertEquals("[ADVANCE_TO_VALIDATION]", candidatesTable.rows[0][0].rawText)
+        assertEquals("[RETEST]", candidatesTable.rows[1][0].rawText)
+        assertEquals("[REJECT]", candidatesTable.rows[2][0].rawText)
+
+        val decisionMatrix = tables.first { it.heading == "7B. Research Decision Matrix" }
+        assertEquals(2, decisionMatrix.rows.size)
+        assertEquals("Crowded Liquid Exhaustion Fade", decisionMatrix.rows[0][0].rawText)
+
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        val methodology = callouts.first { it.title == "8. Methodology & Metric Definitions" }
+        assertEquals(9, methodology.items.size)
+        assertTrue(methodology.items.any { it.label == "Operational vs. Research States" })
+
+        val html = htmlBuilder.buildHtml(doc, engineLabel = parser.resolveFastPathEngineLabel(realSnapshotJson))
+        assertTrue(html.contains("badge-green"))
+        assertTrue(html.contains("badge-amber"))
+        assertTrue(html.contains("badge-red"))
+        assertTrue(html.contains("badge-gray"))
+        assertTrue(html.contains("badge-amber\">[ADVANCE_TO_VALIDATION]"))
+        assertTrue(html.contains("badge-green badge-healthy\">[ACTIVE_HEALTHY]"))
+        assertTrue(html.contains("badge-red\">[ACTIVE_BLEEDING]"))
+        assertTrue(html.contains("badge-amber\">[OUTLIER_SENSITIVE]"))
+        assertTrue(html.contains("badge-green\">[SURVIVED_OOS]"))
+        assertTrue(html.contains("badge-red\">[FAILED_OOS]"))
+        assertTrue(html.contains("8. Methodology &amp; Metric Definitions"))
+
+        // Verify N=0 row renders muted low-sample + badge-gray and never badge-green
+        val noDataIdx = html.indexOf("Awaiting Observer Rule")
+        assertTrue(noDataIdx > 0)
+        val noDataRowHtml = html.substring(html.lastIndexOf("<tr", noDataIdx), html.indexOf("</tr>", noDataIdx))
+        assertTrue(noDataRowHtml.contains("""class="low-sample""""))
+        assertTrue(noDataRowHtml.contains("0 (0)*"))
+        assertTrue(noDataRowHtml.contains("badge-gray"))
+        assertFalse(noDataRowHtml.contains("badge-green"))
+    }
+
+    @Test
+    fun deterministicParser_parsesPerpRadarV11MarkdownWithOpStateNEffNAndSection8() {
+        val mdV11 = """
+            # PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)
+            Source: Live Export | Calculator: 2.1.0
+
+            ## 2. Active Rules Performance & Signal-vs-Bot Attribution
+            | Op State | Rule | Side | N (Eff N) | Win% (Wilson 95% CI) | RawMean% | Winsor% | P(>0) | IS->OOS | Research State | Bot N / Gross->Net |
+            | --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- | --- |
+            | [ACTIVE_HEALTHY] | Crowded Liquid Fade | SHORT | 120 (88) | 66.7% (57.8%-74.5%) | +1.25% | +1.05% | 0.99 | +1.18%->+1.34% [SURVIVED_OOS] | STABLE_EDGE | n=32 (+2.10%->+1.82%) |
+            | [NO_DATA] | Newly Added Rule | SHORT | 0 (0) | -- | -- | -- | -- | -- | NOT_EVALUABLE | -- |
+            | [ACTIVE_BLEEDING] | Chasing Longs | LONG | 24 (19) | 33.3% (18.0%-53.3%) | -0.95% | -0.82% | 0.09 | -0.40%->-1.45% [FAILED_OOS] | DETERIORATING_EDGE | n=8 (-1.10%->-1.42%) |
+
+            ### Incumbent vs. Challenger Candidates
+            | Decision | Candidate | Side | N (Eff N) | Win% | Mean% | OOS Status | Reason |
+            | --- | --- | --- | ---: | ---: | ---: | --- | --- |
+            | `[ADVANCE_TO_VALIDATION]` | Tight OI Fade | SHORT | 55 (41) | 70.9% | +1.68% | [WEAKENED_OOS] | Needs paper-bot validation |
+
+            ### Final Research Decision Summary
+            | Entity | Finding | N (Eff N) | Evidence | Risk | State | Next Action |
+            | --- | --- | --- | --- | --- | --- | --- |
+            | Crowded Liquid Fade | Positive IS+OOS edge | 120 (88) | P(>0)=0.99 | DEPENDENCE_WARNING | ACTIVE_HEALTHY | Keep enabled |
+
+            ## 8. Methodology & Metric Definitions
+            - **RAW MEAN:** Arithmetic mean of directional forward returns.
+        """.trimIndent()
+
+        assertTrue(parser.canParse(mdV11))
+        val doc = parser.parse(mdV11)
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(3, tables.size)
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[0].columns[0].semanticType)
+        assertEquals(ColumnSemantic.SAMPLE_COUNT, tables[0].columns[3].semanticType)
+        assertEquals(120.0, tables[0].rows[0][3].numericValue!!, 0.001)
+        assertEquals(0.0, tables[0].rows[1][3].numericValue!!, 0.001)
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[0].columns[9].semanticType)
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[2].columns[5].semanticType)
+
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("badge-green badge-healthy\">[ACTIVE_HEALTHY]"))
+        assertTrue(html.contains("badge-amber\">`[ADVANCE_TO_VALIDATION]`") || html.contains("badge-amber\">[ADVANCE_TO_VALIDATION]"))
+        assertTrue(html.contains("badge-amber\">[WEAKENED_OOS]"))
+        assertTrue(html.contains("badge-amber\">DEPENDENCE_WARNING") || html.contains("DEPENDENCE_WARNING"))
+        assertTrue(html.contains("badge-red\">[ACTIVE_BLEEDING]"))
+        assertTrue(html.contains("badge-gray\">[NO_DATA]"))
+    }
+
+    private fun samplePerpRadarAnalyzerExactSnapshotJson(): String = """
+        {
+          "schemaVersion": 1,
+          "calculatorVersion": "2.1.0",
+          "generatedAtMs": 1797000000000,
+          "sourceLabel": "PerpRadarAnalyzer",
+          "systemHealth": {
+            "status": "DEGRADING",
+            "statusReasons": ["1 active bleeding rule", "Top-3 symbol concentration >= 60%"],
+            "totalSignals": 640,
+            "resolvedSignals": 590,
+            "unresolvedSignals": 50,
+            "directionalResolvedCount": 440,
+            "observationalAlertCount": 150,
+            "shortBaselineWinPct": 64.2,
+            "shortBaselineMeanPct": 0.92,
+            "longBaselineWinPct": 45.0,
+            "longBaselineMeanPct": -0.18,
+            "activePortfolioPf": 2.18,
+            "activePortfolioMaxDdPct": 16.4,
+            "activePortfolioOosMeanPct": 1.45,
+            "botClosedTrades": 48,
+            "botGrossExpectancyPct": 2.10,
+            "botNetExpectancyPct": 1.62,
+            "activeRuleCount": 3,
+            "healthyRuleCount": 1,
+            "bleedingRuleCount": 1,
+            "disabledRuleCount": 0
+          },
+          "schemaIntegrity": {
+            "outcomesRowCount": 640,
+            "resolvedOutcomeCount": 590,
+            "unresolvedOutcomeCount": 50,
+            "droppedNonFiniteOutcomeCount": 2,
+            "hasSymbolColumn": true,
+            "hasTimeframeColumn": true,
+            "hasExpectedSideColumn": true,
+            "hasFlowRegimeColumn": true,
+            "hasTriggeredAtMsColumn": true,
+            "hasRuleIdColumn": true,
+            "botTradesRowCount": 48,
+            "hasBotNetPnlColumns": true,
+            "hasBotEntryCountColumn": true,
+            "hasTemporalOrder": true,
+            "warnings": ["2 rows dropped due to non-finite forwardReturnPct"]
+          },
+          "ruleDiagnostics": [
+            {
+              "ruleId": "crowded_fade",
+              "ruleName": "Crowded Liquid Exhaustion Fade",
+              "enabled": true,
+              "tag": "SHORT_FADE",
+              "side": "SHORT",
+              "worstDrawdownPct": 12.4,
+              "isUnderperforming": false,
+              "confidence": {
+                "n": 120,
+                "wins": 80,
+                "winRatePct": 66.7,
+                "wilsonCiLowPct": 57.8,
+                "wilsonCiHighPct": 74.5,
+                "rawMeanPct": 1.25,
+                "medianPct": 0.95,
+                "winsorizedMeanPct": 1.05,
+                "bootstrapMeanCiLowPct": 0.55,
+                "bootstrapMeanCiHighPct": 1.92,
+                "probMeanGtZero": 0.99,
+                "clusteredSharePct": 26.7,
+                "sampleQuality": "HIGH",
+                "effectiveN": 88,
+                "isOutlierSensitive": true
+              },
+              "isOos": {
+                "hasTemporalOrder": true,
+                "isTrades": 72,
+                "isWinRatePct": 65.3,
+                "isMeanPct": 1.18,
+                "isProfitFactor": 2.05,
+                "isMaxDdPct": 10.2,
+                "oosTrades": 48,
+                "oosWinRatePct": 68.8,
+                "oosMeanPct": 1.34,
+                "oosProfitFactor": 2.31,
+                "oosMaxDdPct": 6.8,
+                "oosRetentionRatio": 1.14,
+                "oosDeltaPct": 0.16,
+                "oosStatus": "SURVIVED_OOS"
+              },
+              "operationalState": "ACTIVE_HEALTHY",
+              "researchState": "STABLE_EDGE",
+              "stability": "STABLE_EDGE",
+              "botTradesCount": 32,
+              "botWinRatePct": 68.8,
+              "botGrossMeanPct": 2.10,
+              "botNetMeanPct": 1.82
+            },
+            {
+              "ruleId": "awaiting_observer",
+              "ruleName": "Awaiting Observer Rule",
+              "enabled": true,
+              "tag": "EXP",
+              "side": "SHORT",
+              "worstDrawdownPct": 0.0,
+              "isUnderperforming": false,
+              "confidence": {
+                "n": 0,
+                "wins": 0,
+                "winRatePct": 0.0,
+                "wilsonCiLowPct": 0.0,
+                "wilsonCiHighPct": 0.0,
+                "rawMeanPct": 0.0,
+                "medianPct": 0.0,
+                "winsorizedMeanPct": 0.0,
+                "bootstrapMeanCiLowPct": 0.0,
+                "bootstrapMeanCiHighPct": 0.0,
+                "probMeanGtZero": 0.0,
+                "clusteredSharePct": 0.0,
+                "sampleQuality": "INSUFFICIENT",
+                "effectiveN": 0,
+                "isOutlierSensitive": false
+              },
+              "operationalState": "NO_DATA",
+              "researchState": "NOT_EVALUABLE",
+              "stability": "NOT_EVALUABLE",
+              "botTradesCount": 0
+            },
+            {
+              "ruleId": "chasing_longs",
+              "ruleName": "Chasing Longs",
+              "enabled": true,
+              "tag": "LONG",
+              "side": "LONG",
+              "worstDrawdownPct": 19.2,
+              "isUnderperforming": true,
+              "confidence": {
+                "n": 24,
+                "wins": 8,
+                "winRatePct": 33.3,
+                "wilsonCiLowPct": 18.0,
+                "wilsonCiHighPct": 53.3,
+                "rawMeanPct": -0.95,
+                "medianPct": -0.70,
+                "winsorizedMeanPct": -0.82,
+                "bootstrapMeanCiLowPct": -1.65,
+                "bootstrapMeanCiHighPct": -0.20,
+                "probMeanGtZero": 0.09,
+                "clusteredSharePct": 20.8,
+                "sampleQuality": "MODERATE",
+                "effectiveN": 19,
+                "isOutlierSensitive": false
+              },
+              "isOos": {
+                "hasTemporalOrder": true,
+                "isTrades": 14,
+                "isWinRatePct": 35.7,
+                "isMeanPct": -0.40,
+                "isProfitFactor": 0.65,
+                "isMaxDdPct": 8.0,
+                "oosTrades": 10,
+                "oosWinRatePct": 30.0,
+                "oosMeanPct": -1.45,
+                "oosProfitFactor": 0.42,
+                "oosMaxDdPct": 14.5,
+                "oosRetentionRatio": null,
+                "oosDeltaPct": -1.05,
+                "oosStatus": "FAILED_OOS"
+              },
+              "operationalState": "ACTIVE_BLEEDING",
+              "researchState": "DETERIORATING_EDGE",
+              "stability": "DETERIORATING_EDGE",
+              "botTradesCount": 16,
+              "botWinRatePct": 31.3,
+              "botGrossMeanPct": -1.10,
+              "botNetMeanPct": -1.42
+            }
+          ],
+          "ruleOverlapMatrix": [
+            {
+              "ruleIdA": "crowded_fade",
+              "ruleNameA": "Crowded Liquid Exhaustion Fade",
+              "ruleIdB": "awaiting_observer",
+              "ruleNameB": "Awaiting Observer Rule",
+              "overlapCount": 19,
+              "unionCount": 50,
+              "jaccardPct": 38.0
+            }
+          ],
+          "portfolioValidation": {
+            "rawFade": {
+              "name": "P1: Raw Exhaustion Fade",
+              "totalTrades": 240,
+              "winRatePct": 62.5,
+              "avgReturnPct": 0.88,
+              "medianReturnPct": 0.72,
+              "profitFactor": 1.62,
+              "maxDrawdownPct": 24.5,
+              "expectancyPct": 0.88,
+              "longestLossStreak": 5,
+              "confidence": {"n": 240, "wins": 150, "winRatePct": 62.5, "rawMeanPct": 0.88, "winsorizedMeanPct": 0.80, "probMeanGtZero": 0.98, "sampleQuality": "HIGH", "effectiveN": 180},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 144, "isWinRatePct": 61.8, "isMeanPct": 0.82, "oosTrades": 96, "oosWinRatePct": 63.5, "oosMeanPct": 0.97, "oosStatus": "SURVIVED_OOS"},
+              "stability": "STABLE_EDGE"
+            },
+            "hardFiltered": {
+              "name": "P2: Hard-Filtered Reversal",
+              "totalTrades": 32,
+              "winRatePct": 59.4,
+              "avgReturnPct": 0.65,
+              "medianReturnPct": 0.50,
+              "profitFactor": 1.44,
+              "maxDrawdownPct": 12.1,
+              "expectancyPct": 0.65,
+              "longestLossStreak": 3,
+              "confidence": {"n": 32, "wins": 19, "winRatePct": 59.4, "rawMeanPct": 0.65, "winsorizedMeanPct": 0.58, "probMeanGtZero": 0.89, "sampleQuality": "MODERATE", "effectiveN": 25},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 19, "isWinRatePct": 63.2, "isMeanPct": 0.84, "oosTrades": 13, "oosWinRatePct": 53.8, "oosMeanPct": 0.37, "oosStatus": "WEAKENED_OOS"},
+              "stability": "REGIME_DEPENDENT"
+            },
+            "weightedScore50": {
+              "name": "P3: Weighted Score (>= 50)",
+              "totalTrades": 110,
+              "winRatePct": 66.4,
+              "avgReturnPct": 1.24,
+              "medianReturnPct": 1.02,
+              "profitFactor": 1.96,
+              "maxDrawdownPct": 18.0,
+              "expectancyPct": 1.24,
+              "longestLossStreak": 4,
+              "confidence": {"n": 110, "wins": 73, "winRatePct": 66.4, "rawMeanPct": 1.24, "winsorizedMeanPct": 1.12, "probMeanGtZero": 0.99, "sampleQuality": "HIGH", "effectiveN": 82},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 66, "isWinRatePct": 65.2, "isMeanPct": 1.19, "oosTrades": 44, "oosWinRatePct": 68.2, "oosMeanPct": 1.32, "oosStatus": "SURVIVED_OOS"},
+              "stability": "IMPROVING_EDGE"
+            },
+            "weightedScore60": {
+              "name": "P4: Weighted Score (>= 60)",
+              "totalTrades": 75,
+              "winRatePct": 69.3,
+              "avgReturnPct": 1.48,
+              "medianReturnPct": 1.20,
+              "profitFactor": 2.18,
+              "maxDrawdownPct": 16.4,
+              "expectancyPct": 1.48,
+              "longestLossStreak": 3,
+              "confidence": {"n": 75, "wins": 52, "winRatePct": 69.3, "rawMeanPct": 1.48, "winsorizedMeanPct": 1.30, "probMeanGtZero": 0.99, "sampleQuality": "HIGH", "effectiveN": 58},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 45, "isWinRatePct": 68.9, "isMeanPct": 1.50, "oosTrades": 30, "oosWinRatePct": 70.0, "oosMeanPct": 1.45, "oosStatus": "SURVIVED_OOS"},
+              "stability": "STABLE_EDGE"
+            },
+            "weightedScoreTiers": [
+              {"name": "Tier A (>= 70)", "totalTrades": 20, "winRatePct": 75.0, "avgReturnPct": 2.10, "confidence": {"n": 20, "effectiveN": 17, "winRatePct": 75.0, "rawMeanPct": 2.10}, "stability": "STABLE_EDGE"},
+              {"name": "Tier B (60..69)", "totalTrades": 55, "winRatePct": 67.3, "avgReturnPct": 1.25, "confidence": {"n": 55, "effectiveN": 41, "winRatePct": 67.3, "rawMeanPct": 1.25}, "stability": "STABLE_EDGE"},
+              {"name": "Tier C (50..59)", "totalTrades": 0, "winRatePct": 0.0, "avgReturnPct": 0.0, "confidence": {"n": 0, "effectiveN": 0}, "stability": "NOT_EVALUABLE"}
+            ],
+            "bullExhaustionParity": {
+              "recorderBullExhaustionN": 36,
+              "recorderBullExhaustionWinPct": 72.2,
+              "recorderBullExhaustionMeanPct": 0.98,
+              "predicateMatchedN": 36,
+              "predicateMatchedWinPct": 72.2,
+              "predicateMatchedMeanPct": 0.98,
+              "overlappingTimestampCount": 36,
+              "liveRuleSummaries": ["crowded_fade (36/36)"]
+            }
+          },
+          "regimeDiagnostics": {
+            "shortBaseline": {
+              "label": "Short Baseline",
+              "worstReturnPct": -16.4,
+              "confidence": {"n": 240, "wins": 154, "winRatePct": 64.2, "rawMeanPct": 0.92, "winsorizedMeanPct": 0.85, "probMeanGtZero": 0.99, "sampleQuality": "HIGH", "effectiveN": 180},
+              "stability": "STABLE_EDGE"
+            },
+            "shortMultiConditionFunnel": [],
+            "shortStageSlices": [
+              {"label": "BULL EXHAUSTION", "worstReturnPct": -8.2, "confidence": {"n": 36, "wins": 26, "winRatePct": 72.2, "rawMeanPct": 0.98, "winsorizedMeanPct": 0.89, "probMeanGtZero": 0.97, "sampleQuality": "MODERATE", "effectiveN": 29}, "stability": "STABLE_EDGE"}
+            ],
+            "shortFlowRegimeSlices": [],
+            "shortVolatilitySlices": [],
+            "shortTradeabilitySlices": [],
+            "shortOi20bSlices": [],
+            "shortOiRegimeSlices": [],
+            "longBaseline": {
+              "label": "Long Baseline",
+              "worstReturnPct": -12.1,
+              "confidence": {"n": 100, "wins": 45, "winRatePct": 45.0, "rawMeanPct": -0.18, "winsorizedMeanPct": -0.14, "probMeanGtZero": 0.31, "sampleQuality": "HIGH", "effectiveN": 78},
+              "stability": "DETERIORATING_EDGE"
+            },
+            "longStageSlices": [
+              {"label": "EARLY BULL", "worstReturnPct": -9.0, "confidence": {"n": 64, "wins": 33, "winRatePct": 51.6, "rawMeanPct": 0.22, "winsorizedMeanPct": 0.18, "probMeanGtZero": 0.76, "sampleQuality": "HIGH", "effectiveN": 51}, "stability": "REGIME_DEPENDENT"}
+            ],
+            "longFlowRegimeSlices": [],
+            "longOiRegimeSlices": [],
+            "longTradeabilitySlices": []
+          },
+          "symbolDiagnostics": {
+            "totalDistinctSymbols": 32,
+            "top1PositiveSharePct": 28.4,
+            "top3PositiveSharePct": 62.1,
+            "top5PositiveSharePct": 77.5,
+            "top1NegativeSharePct": 22.0,
+            "top3NegativeSharePct": 48.0,
+            "concentrationWarning": true,
+            "topContributors": [
+              {"symbol": "MIRAUSDT", "rawSumPct": 44.2, "profitFactor": 3.10, "maxDrawdownPct": 5.4, "confidence": {"n": 34, "wins": 25, "winRatePct": 73.5, "rawMeanPct": 1.30, "winsorizedMeanPct": 1.15, "effectiveN": 26}, "botTradesCount": 14, "botNetMeanPct": 2.40}
+            ],
+            "worstDetractors": [
+              {"symbol": "AIAUSDT", "rawSumPct": -14.5, "profitFactor": 0.45, "maxDrawdownPct": 16.0, "confidence": {"n": 18, "wins": 6, "winRatePct": 33.3, "rawMeanPct": -0.81, "winsorizedMeanPct": -0.68, "effectiveN": 14}, "botTradesCount": 8, "botNetMeanPct": -1.90}
+            ]
+          },
+          "interactionDiagnostics": [
+            {
+              "matrixType": "Stage x OI",
+              "side": "SHORT",
+              "dimA": "LATE-STAGE BEAR",
+              "dimB": "NEW SHORTS",
+              "parentBaselineMeanPct": 0.92,
+              "upliftVsParentPct": 0.78,
+              "confidence": {"n": 42, "wins": 30, "winRatePct": 71.4, "rawMeanPct": 1.70, "winsorizedMeanPct": 1.45, "probMeanGtZero": 0.99, "effectiveN": 30},
+              "stability": "IMPROVING_EDGE"
+            }
+          ],
+          "executionDiagnostics": {
+            "totalClosed": 48,
+            "grossExpectancyPct": 2.10,
+            "netExpectancyPct": 1.62,
+            "totalGrossPnlUsd": 140.50,
+            "totalFeesPaidUsd": 22.10,
+            "totalFundingPaidUsd": 4.20,
+            "totalNetPnlUsd": 114.20,
+            "overallMfeCaptureRatio": 0.68,
+            "overallAvgDurationMinutes": 16.5,
+            "overallMedianDurationMinutes": 12.0,
+            "exitReasonStats": [
+              {"exitReason": "TAKE_PROFIT", "n": 28, "wins": 28, "winRatePct": 100.0, "avgGrossPnlPct": 6.20, "avgNetPnlPct": 5.65, "profitFactor": 99.0, "avgMaePct": -0.25, "mfeCaptureRatio": 0.84, "avgDurationMinutes": 18.0}
+            ],
+            "contradictionScoreSlices": [
+              {"label": "Score >= 75", "n": 12, "wins": 6, "winRatePct": 50.0, "avgGrossPnlPct": 1.20, "avgNetPnlPct": 0.75, "avgMaePct": -0.55}
+            ],
+            "contradictionStreakSlices": [
+              {"label": "Streak >= 3", "n": 0, "wins": 0, "winRatePct": 0.0, "avgGrossPnlPct": 0.0, "avgNetPnlPct": null, "avgMaePct": null}
+            ],
+            "dcaTrancheSlices": [
+              {"label": "Single-Entry", "n": 48, "wins": 29, "winRatePct": 60.4, "avgGrossPnlPct": 2.10, "avgNetPnlPct": 1.62, "avgMaePct": -0.42}
+            ]
+          },
+          "researchFindings": [
+            {
+              "findingId": "f1",
+              "findingType": "TOXIC_CONCENTRATION",
+              "dimension": "Symbol",
+              "slice": "Top-3 Concentration",
+              "sampleN": 34,
+              "baselineMeanPct": 0.92,
+              "candidateMeanPct": 1.30,
+              "probMeanGtZero": 0.96,
+              "confidence": {"n": 34, "effectiveN": 26},
+              "warnings": ["Top-3 symbols generate 62.1% of positive edge"],
+              "category": "IMMEDIATE_RISKS",
+              "priorityRank": 1
+            }
+          ],
+          "experimentCandidates": [
+            {
+              "candidateId": "c1",
+              "candidateName": "OI Fade Strict v2",
+              "side": "SHORT",
+              "sliceLabel": "NEW SHORTS",
+              "logicSummary": "CROWD>=70 & OI=NEW_SHORTS -> SHORT",
+              "incumbentName": "Crowded Fade",
+              "incumbentMeanPct": 1.25,
+              "status": "ADVANCE_TO_VALIDATION",
+              "statusReason": "Passed IS+OOS checks",
+              "confidence": {"n": 55, "wins": 39, "winRatePct": 70.9, "rawMeanPct": 1.68, "probMeanGtZero": 0.98, "effectiveN": 41},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 33, "isMeanPct": 1.72, "oosTrades": 22, "oosMeanPct": 1.61, "oosStatus": "SURVIVED_OOS"},
+              "stability": "STABLE_EDGE",
+              "isExecutable": true
+            },
+            {
+              "candidateId": "c2",
+              "candidateName": "Thin-Ask Micro",
+              "side": "SHORT",
+              "sliceLabel": "THIN-BID DROP",
+              "logicSummary": "FLOW=THIN_BID -> SHORT",
+              "incumbentName": "Crowded Fade",
+              "incumbentMeanPct": 1.25,
+              "status": "RETEST",
+              "statusReason": "Insufficient OOS sample",
+              "confidence": {"n": 18, "wins": 11, "winRatePct": 61.1, "rawMeanPct": 0.72, "probMeanGtZero": 0.81, "effectiveN": 14},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 11, "isMeanPct": 0.85, "oosTrades": 7, "oosMeanPct": 0.51, "oosStatus": "WEAKENED_OOS"},
+              "stability": "REGIME_DEPENDENT",
+              "isExecutable": false
+            },
+            {
+              "candidateId": "c3",
+              "candidateName": "Chasing Longs",
+              "side": "LONG",
+              "sliceLabel": "DISTRIBUTION",
+              "logicSummary": "STAGE=DIST -> LONG",
+              "incumbentName": "Long Baseline",
+              "incumbentMeanPct": -0.18,
+              "status": "REJECT",
+              "statusReason": "Negative OOS expectancy",
+              "confidence": {"n": 24, "wins": 8, "winRatePct": 33.3, "rawMeanPct": -0.95, "probMeanGtZero": 0.09, "effectiveN": 19},
+              "isOos": {"hasTemporalOrder": true, "isTrades": 14, "isMeanPct": -0.40, "oosTrades": 10, "oosMeanPct": -1.45, "oosStatus": "FAILED_OOS"},
+              "stability": "DETERIORATING_EDGE",
+              "isExecutable": false
+            }
+          ],
+          "researchDecisions": {
+            "confirmedStrengths": ["Crowded Liquid Exhaustion Fade"],
+            "confirmedWeaknesses": ["Chasing Longs"],
+            "uncertainLowSample": ["Thin-Ask Micro (effN=14)"],
+            "activeExperiments": ["Awaiting Observer Rule"],
+            "candidateExperiments": ["OI Fade Strict v2"],
+            "doNotModify": ["P4 Weighted Score (>= 60)"],
+            "activeExperimentsWithData": ["Crowded Liquid Exhaustion Fade (n=120)"],
+            "awaitingObservations": ["Awaiting Observer Rule (n=0)"],
+            "rows": [
+              {
+                "entity": "Crowded Liquid Exhaustion Fade",
+                "finding": "Positive IS+OOS edge",
+                "sampleText": "120 (88)",
+                "evidence": "P(>0)=0.99, SURVIVED_OOS",
+                "risk": "OUTLIER_SENSITIVE",
+                "state": "ACTIVE_HEALTHY",
+                "recommendedAction": "Keep active"
+              },
+              {
+                "entity": "Awaiting Observer Rule",
+                "finding": "No resolved signals yet",
+                "sampleText": "0 (0)",
+                "evidence": "--",
+                "risk": "INSUFFICIENT_SAMPLE",
+                "state": "NO_DATA",
+                "recommendedAction": "Collect >= 20 samples"
+              }
+            ]
+          },
+          "deltaFromPrevious": {
+            "previousGeneratedAtMs": 1796900000000,
+            "previousStatus": "WATCH",
+            "deltaResolvedSignals": 18,
+            "deltaShortBaselineMeanPct": 0.05,
+            "deltaLongBaselineMeanPct": -0.02,
+            "deltaActivePortfolioPf": 0.04,
+            "deltaActivePortfolioOosMeanPct": 0.06,
+            "deltaBotClosedTrades": 4,
+            "deltaBotNetExpectancyPct": 0.12,
+            "newlyBleedingRules": ["Chasing Longs"],
+            "newlyHealthyRules": [],
+            "summaryLine": "Delta +18 resolved vs prev"
+          }
+        }
+    """.trimIndent()
+
     private class InMemorySharedPreferences : SharedPreferences {
         private val data = mutableMapOf<String, Any?>()
 
