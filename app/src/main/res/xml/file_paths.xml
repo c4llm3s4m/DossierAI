@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="pdf_exports"
+        path="exports/" />
+    <files-path
+        name="internal_models"
+        path="models/" />
+</paths>

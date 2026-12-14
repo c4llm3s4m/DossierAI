@@ -1,0 +1,40 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+-keep class com.siam.dossierai.data.llm.LlamaNativeBridge {
+    native <methods>;
+}
+-keep interface com.siam.dossierai.data.llm.LlamaTelemetryCallback { *; }
+-keep class * implements com.siam.dossierai.data.llm.LlamaTelemetryCallback { *; }
+-keepattributes *Annotation*
+-keep class com.siam.dossierai.domain.model.** { *; }
+-keep class com.siam.dossierai.data.parser.LlmReportDto { *; }
+-keep class com.siam.dossierai.data.parser.LlmReportSectionDto { *; }
+-keep class com.siam.dossierai.data.parser.LlmDataTableSectionDto { *; }
+-keep class com.siam.dossierai.data.parser.LlmCalloutSectionDto { *; }
+-keep class com.siam.dossierai.data.parser.LlmCodeLogicSectionDto { *; }
+-keep class com.siam.dossierai.data.parser.DiagnosticSnapshotDto { *; }
+-keep class com.siam.dossierai.data.parser.SystemHealthDto { *; }
+-keep class com.siam.dossierai.data.parser.BaselinesDto { *; }
+-keep class com.siam.dossierai.data.parser.BaselineMetricDto { *; }
+-keep class com.siam.dossierai.data.parser.DeltaFromPreviousDto { *; }
+-keep class com.siam.dossierai.data.parser.SchemaIntegrityDto { *; }
+-keep class com.siam.dossierai.data.parser.RuleDiagnosticDto { *; }
+-keep class com.siam.dossierai.data.parser.BullExhaustionParityDto { *; }
+-keep class com.siam.dossierai.data.parser.RuleOverlapEntryDto { *; }
+-keep class com.siam.dossierai.data.parser.PortfolioBacktestDto { *; }
+-keep class com.siam.dossierai.data.parser.PortfolioResultDto { *; }
+-keep class com.siam.dossierai.data.parser.ScoreTierDto { *; }
+-keep class com.siam.dossierai.data.parser.CandidateEvaluationDto { *; }
+-keep class com.siam.dossierai.data.parser.RegimeSliceDto { *; }
+-keep class com.siam.dossierai.data.parser.RegimeInteractionDto { *; }
+-keep class com.siam.dossierai.data.parser.SymbolDiagnosticsDto { *; }
+-keep class com.siam.dossierai.data.parser.SymbolSliceDto { *; }
+-keep class com.siam.dossierai.data.parser.ExecutionDiagnosticsDto { *; }
+-keep class com.siam.dossierai.data.parser.ExitReasonSliceDto { *; }
+-keep class com.siam.dossierai.data.parser.ExecutionSubSliceDto { *; }
+-keep class com.siam.dossierai.data.parser.MachineFindingDto { *; }
+-keep class com.siam.dossierai.data.parser.ResearchDecisionsDto { *; }

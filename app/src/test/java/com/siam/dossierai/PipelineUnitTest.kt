@@ -1,0 +1,1020 @@
+package com.siam.dossierai
+
+import android.content.SharedPreferences
+import com.siam.dossierai.data.llm.LlmRuntimeConfig
+import com.siam.dossierai.data.llm.LlmRuntimeConfigStore
+import com.siam.dossierai.data.llm.LmStudioConfig
+import com.siam.dossierai.data.parser.CsvTelemetryAggregator
+import com.siam.dossierai.data.parser.DeterministicReportParser
+import com.siam.dossierai.data.parser.DiagnosticSnapshotParser
+import com.siam.dossierai.data.parser.LlmReportDto
+import com.siam.dossierai.data.parser.LmStudioReportParser
+import com.siam.dossierai.data.parser.SampleReports
+import com.siam.dossierai.data.pdf.ReportHtmlBuilder
+import com.siam.dossierai.domain.model.CalloutSection
+import com.siam.dossierai.domain.model.ColumnSemantic
+import com.siam.dossierai.domain.model.DataTableSection
+import com.siam.dossierai.domain.model.ReportDocument
+import com.siam.dossierai.ui.ParserMode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class PipelineUnitTest {
+
+    private val parser = DeterministicReportParser()
+    private val htmlBuilder = ReportHtmlBuilder()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        coerceInputValues = true
+    }
+
+    @Test
+    fun deterministicParser_parsesSamplePerpRadarReport() {
+        val sample = SampleReports.PERP_RADAR_SAMPLE
+        assertTrue(parser.canParse(sample))
+
+        val doc = parser.parse(sample)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC REPORT", doc.title)
+        assertEquals(3, doc.kpis.size)
+        assertEquals("Resolved", doc.kpis[0].label)
+        assertEquals("Short Baseline (n=345)", doc.kpis[1].label)
+        assertEquals("All Longs (n=225)", doc.kpis[2].label)
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(6, tables.size)
+        val activeRules = tables[0]
+        assertEquals(7, activeRules.columns.size)
+        assertEquals(10, activeRules.rows.size)
+        assertEquals(ColumnSemantic.STATUS_BADGE, activeRules.columns[0].semanticType)
+        assertEquals(ColumnSemantic.TEXT, activeRules.columns[1].semanticType)
+        assertEquals(ColumnSemantic.SAMPLE_COUNT, activeRules.columns[3].semanticType)
+        assertEquals(ColumnSemantic.PNL_PERCENT, activeRules.columns[5].semanticType)
+        assertEquals(ColumnSemantic.DRAWDOWN_PERCENT, activeRules.columns[6].semanticType)
+
+        val shortRegime = tables[1]
+        assertEquals("Worst Squeeze%", shortRegime.columns[5].header)
+        assertEquals(ColumnSemantic.DRAWDOWN_PERCENT, shortRegime.columns[5].semanticType)
+
+        val benchmarkCandidates = tables[4]
+        assertEquals("Benchmark Candidates", benchmarkCandidates.heading)
+        assertEquals(5, benchmarkCandidates.columns.size)
+        assertEquals(ColumnSemantic.TEXT, benchmarkCandidates.columns[0].semanticType)
+        assertEquals(ColumnSemantic.MONOSPACE_LOGIC, benchmarkCandidates.columns[1].semanticType)
+
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        assertEquals(2, callouts.size)
+        assertEquals("Weighted Score Tiers", callouts[0].title)
+        assertEquals(3, callouts[0].items.size)
+        assertEquals("Tier A (>= 70)", callouts[0].items[0].label)
+        assertEquals("Tier B (60..69)", callouts[0].items[1].label)
+        assertEquals("Tier C (50..59)", callouts[0].items[2].label)
+        assertEquals("Execution & Invalidation Metrics", callouts[1].title)
+        assertEquals(6, callouts[1].items.size)
+    }
+
+    @Test
+    fun htmlBuilder_rendersLowSampleMutingSevereDdAndOperators() {
+        val doc = parser.parse(SampleReports.PERP_RADAR_SAMPLE)
+        val html = htmlBuilder.buildHtml(doc)
+
+        assertTrue(html.contains("@page"))
+        assertTrue(html.contains("tabular-nums"))
+        assertTrue(html.contains("low-sample"))
+        assertTrue(html.contains("* Low-sample slice (N &lt; 10)"))
+        assertTrue(html.contains("""<td class="num dd-severe">-26.44%</td>"""))
+        assertTrue(html.contains("""<td class="num dd-severe">-17.80%</td>"""))
+        assertTrue(html.contains("""<td class="num dd-severe">-22.41%</td>"""))
+        assertTrue(html.contains("badge-healthy"))
+        assertTrue(html.contains("op-arrow"))
+        assertTrue(html.contains("op-amp"))
+        assertTrue(!html.contains("wide-section-break"))
+    }
+
+    @Test
+    fun endToEnd_verbatimPerpRadarAnalyzerReport_rendersAllSectionsCleanly() {
+        val doc = parser.parse(SampleReports.PERP_RADAR_SAMPLE)
+        val html = htmlBuilder.buildHtml(doc)
+
+        // All 5 numbered sections + Benchmark Candidates sub-section
+        assertTrue(html.contains("""<h2 class="section-heading">1. Active Rules Performance</h2>"""))
+        assertTrue(html.contains("""<h2 class="section-heading">2. Short Regime Breakdown (n = 345)</h2>"""))
+        assertTrue(html.contains("""<h2 class="section-heading">3. Long Regime Breakdown (n = 225)</h2>"""))
+        assertTrue(html.contains("""<h2 class="section-heading">4. Portfolio Backtest &amp; Benchmark Candidates</h2>"""))
+        assertTrue(html.contains("""<h2 class="section-heading">Benchmark Candidates</h2>"""))
+        assertTrue(html.contains("""<h2 class="section-heading">5. Paper Bot Exit Quality (n = 286)</h2>"""))
+
+        // Section 1: Rule column is left-aligned sans-serif TEXT, not mono-logic
+        assertTrue(html.contains("<td>Crowded Liquid Exhaustion Fade</td>"))
+        assertTrue(!html.contains("""<td class="mono-logic">Crowded Liquid Exhaustion Fade</td>"""))
+
+        // Section 4: Weighted Score Tiers (3-column) strictly precedes Benchmark Candidates heading & table
+        val portfolioIdx = html.indexOf("4. Portfolio Backtest &amp; Benchmark Candidates")
+        val tiersIdx = html.indexOf("Weighted Score Tiers")
+        val tierCIdx = html.indexOf("Tier C (50..59)")
+        val candidatesHeadingIdx = html.indexOf("""<h2 class="section-heading">Benchmark Candidates</h2>""")
+        assertTrue(portfolioIdx in 0 until tiersIdx)
+        assertTrue(tiersIdx < tierCIdx)
+        assertTrue(tierCIdx < candidatesHeadingIdx)
+        assertTrue(html.substring(tiersIdx, candidatesHeadingIdx).contains("callout-grid-3col"))
+        assertTrue(!html.substring(tiersIdx, candidatesHeadingIdx).contains("Benchmark Candidates"))
+
+        // Benchmark Candidates: Logic column highlights & and -> operators
+        assertTrue(html.contains("""<span class="op-amp">&amp;</span>"""))
+        assertTrue(html.contains("""<span class="op-arrow">-&gt;</span> SHORT 3x"""))
+
+        // Section 5: Heading appears once, 6 paired items use 2-column grid, -- placeholders preserved
+        val section5HeadingCount = Regex("5\\. Paper Bot Exit Quality \\(n = 286\\)").findAll(html).count()
+        assertEquals(1, section5HeadingCount)
+        val execIdx = html.indexOf("Execution &amp; Invalidation Metrics")
+        assertTrue(execIdx >= 0)
+        assertTrue(html.substring(execIdx).contains("callout-grid-2col"))
+        assertTrue(html.contains("Streak &gt;= 3 (n=0, -- win, avg --, avgMAE --)"))
+        assertTrue(html.contains("DCA 2+ (n=0, -- win, avg --, avgMAE --)"))
+        assertTrue(!html.contains("avg ,"))
+        assertTrue(!html.contains("-win"))
+    }
+
+    @Test
+    fun pdfCopyPasteArtifacts_splitBenchmarkCandidatesAndNormalizeMissingDashes() {
+        val copied = SampleReports.PERP_RADAR_SAMPLE
+            .replace("\n\n### Benchmark Candidates", " | Benchmark Candidates")
+            .replace("Streak >= 3 (n=0, -- win, avg --, avgMAE --)", "Streak >= 3 (n=0, win, avg, avgMAE -)")
+            .replace("DCA 2+ (n=0, -- win, avg --, avgMAE --)", "DCA 2+ (n=0, win, avg --, avgMAE -)")
+
+        val doc = parser.parse(copied)
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(6, tables.size)
+        assertEquals("Benchmark Candidates", tables[4].heading)
+        assertEquals(5, tables[4].columns.size)
+
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        assertEquals(3, callouts[0].items.size)
+        assertEquals("Tier A (>= 70)", callouts[0].items[0].label)
+        assertEquals("Tier B (60..69)", callouts[0].items[1].label)
+        assertEquals("Tier C (50..59)", callouts[0].items[2].label)
+        assertTrue(callouts[0].items.none { it.label.equals("Benchmark Candidates", ignoreCase = true) || it.value.equals("Benchmark Candidates", ignoreCase = true) })
+        assertEquals(6, callouts[1].items.size)
+        assertTrue(callouts[1].items.any { it.value == "Score >= 75 (n=42, 50.0% win, avg +0.58%, avgMAE -0.46%)" })
+        assertTrue(callouts[1].items.any { it.value == "Streak >= 3 (n=0, -- win, avg --, avgMAE --)" })
+        assertTrue(callouts[1].items.any { it.value == "DCA 2+ (n=0, -- win, avg --, avgMAE --)" })
+
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("""<h2 class="section-heading">Benchmark Candidates</h2>"""))
+        assertTrue(html.contains("DCA 2+ (n=0, -- win, avg --, avgMAE --)"))
+    }
+
+    @Test
+    fun section4_omittedBenchmarkHeading_stillAssignsBenchmarkCandidatesHeadingAfterTiers() {
+        val withoutHeading = SampleReports.PERP_RADAR_SAMPLE
+            .replace("## 4. Portfolio Backtest & Benchmark Candidates", "## 4. Portfolio Backtest")
+            .replace("\n### Benchmark Candidates\n", "\n")
+        val doc = parser.parse(withoutHeading)
+
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        assertEquals("Weighted Score Tiers", callouts[0].title)
+        assertEquals(3, callouts[0].items.size)
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(6, tables.size)
+        assertEquals("4. Portfolio Backtest", tables[3].heading)
+        assertEquals("Benchmark Candidates", tables[4].heading)
+    }
+
+    @Test
+    fun gbnfSchemaJson_deserializesIntoReportDocument() {
+        val sampleJson = """
+            {
+              "title": "Latency Spike Analysis",
+              "subtitle": "Node Cluster West-2",
+              "kpis": [
+                {"label": "P99 Latency", "value": "412 ms", "sentiment": "NEGATIVE"},
+                {"label": "Error Rate", "value": "0.02%", "sentiment": "POSITIVE"}
+              ],
+              "sections": [
+                {
+                  "type": "data_table",
+                  "heading": "Service Breakdown",
+                  "columns": [
+                    {"header": "Service", "semanticType": "TEXT", "alignRight": false},
+                    {"header": "Samples", "semanticType": "SAMPLE_COUNT", "alignRight": true},
+                    {"header": "Status", "semanticType": "STATUS_BADGE", "alignRight": false}
+                  ],
+                  "rows": [
+                    [
+                      {"rawText": "order-router", "numericValue": null},
+                      {"rawText": "7", "numericValue": 7},
+                      {"rawText": "WARNING", "numericValue": null}
+                    ]
+                  ],
+                  "footnote": null
+                },
+                {
+                  "type": "callout",
+                  "title": "Root Cause",
+                  "items": [
+                    {"label": "Contention", "value": "Lock wait > 150ms", "detail": null, "sentiment": "NEGATIVE"}
+                  ]
+                },
+                {
+                  "type": "code_logic",
+                  "heading": "Alert Predicates",
+                  "entries": [
+                    {"name": "P99_GATE", "expression": "p99_ms > 350 & queue_depth > 20 -> PAGE", "metricsSummary": "N=7"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val doc = json.decodeFromString<ReportDocument>(sampleJson)
+        assertEquals("Latency Spike Analysis", doc.title)
+        assertEquals(2, doc.kpis.size)
+        assertEquals(3, doc.sections.size)
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("Latency Spike Analysis"))
+        assertTrue(html.contains("7*"))
+    }
+
+    @Test
+    fun reportSchemaGbnf_hasValidSingleLineRulesAndAllReferencedSymbolsDefined() {
+        val gbnfFile = listOf(
+            File("src/main/assets/report_schema.gbnf"),
+            File("app/src/main/assets/report_schema.gbnf")
+        ).firstOrNull { it.exists() }
+        assertTrue("report_schema.gbnf asset not found", gbnfFile != null)
+
+        val raw = gbnfFile!!.readText(Charsets.UTF_8)
+        assertFalse("Unexpected UTF-8 BOM in report_schema.gbnf", raw.startsWith("\uFEFF"))
+        assertFalse("Unexpected NUL byte in report_schema.gbnf", raw.contains('\u0000'))
+
+        val definedRules = mutableSetOf<String>()
+        val referencedRules = mutableSetOf<String>()
+        val ruleNameRegex = Regex("""^[a-zA-Z0-9-]+$""")
+
+        for ((idx, rawLine) in raw.replace("\r\n", "\n").lines().withIndex()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+
+            val defIdx = trimmed.indexOf("::=")
+            assertTrue("Line ${idx + 1} must be a complete single-line rule with '::=': $trimmed", defIdx > 0)
+
+            val ruleName = trimmed.substring(0, defIdx).trim()
+            assertTrue("Invalid rule name '$ruleName' on line ${idx + 1}", ruleNameRegex.matches(ruleName))
+            assertTrue("Duplicate rule '$ruleName' on line ${idx + 1}", definedRules.add(ruleName))
+
+            val body = trimmed.substring(defIdx + 3)
+            var inQuote = false
+            var inClass = false
+            var escaped = false
+            var parenDepth = 0
+            val token = StringBuilder()
+
+            fun flushToken() {
+                if (token.isNotEmpty()) {
+                    val sym = token.toString()
+                    if (!sym.all { it.isDigit() }) {
+                        referencedRules.add(sym)
+                    }
+                    token.clear()
+                }
+            }
+
+            for (ch in body) {
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (ch == '\\' && (inQuote || inClass)) {
+                    escaped = true
+                    continue
+                }
+                if (inQuote) {
+                    if (ch == '"') inQuote = false
+                    continue
+                }
+                if (inClass) {
+                    if (ch == ']') inClass = false
+                    continue
+                }
+                when (ch) {
+                    '"' -> {
+                        flushToken()
+                        inQuote = true
+                    }
+                    '[' -> {
+                        flushToken()
+                        inClass = true
+                    }
+                    '(' -> {
+                        flushToken()
+                        parenDepth++
+                    }
+                    ')' -> {
+                        flushToken()
+                        parenDepth--
+                        assertTrue("Unmatched ')' on line ${idx + 1}", parenDepth >= 0)
+                    }
+                    '#' -> {
+                        flushToken()
+                        break
+                    }
+                    else -> {
+                        if (ch.isLetterOrDigit() || ch == '-') {
+                            token.append(ch)
+                        } else {
+                            flushToken()
+                        }
+                    }
+                }
+            }
+            flushToken()
+            assertFalse("Unterminated string literal on line ${idx + 1}", inQuote)
+            assertFalse("Unterminated char class on line ${idx + 1}", inClass)
+            assertEquals("Unbalanced parentheses on line ${idx + 1}", 0, parenDepth)
+        }
+
+        assertTrue("Missing 'root' rule", "root" in definedRules)
+        assertTrue("Missing 'ws' rule", "ws" in definedRules)
+        assertTrue("Missing 'object' rule", "object" in definedRules)
+        val undefined = referencedRules - definedRules
+        assertTrue("Undefined GBNF symbols: $undefined", undefined.isEmpty())
+
+        // Verify compact single-line JSON enforcement: ws may appear only in root
+        val nonRootLinesWithWs = raw.replace("\r\n", "\n").lines()
+            .filter { line ->
+                val t = line.trim()
+                t.isNotEmpty() && !t.startsWith("#") && !t.startsWith("root ") && !t.startsWith("ws ")
+            }
+            .filter { Regex("""\bws\b""").containsMatchIn(it) }
+        assertTrue("Internal GBNF rules must not emit ws tokens: $nonRootLinesWithWs", nonRootLinesWithWs.isEmpty())
+    }
+
+    @Test
+    fun htmlBuilder_rendersEngineProvenanceBadgeAndFallbackNote() {
+        val doc = parser.parse(SampleReports.PERP_RADAR_SAMPLE)
+
+        val detHtml = htmlBuilder.buildHtml(doc)
+        assertTrue(detHtml.contains("""class="engine-badge engine-badge-det""""))
+        assertTrue(detHtml.contains("Deterministic Fast-Path"))
+        assertFalse(detHtml.contains("""<div class="engine-fallback-note">"""))
+
+        val edgeHtml = htmlBuilder.buildHtml(
+            document = doc,
+            engineLabel = "Edge AI · qwen2.5-3b-q4_k_m.gguf",
+            fallbackReason = "Auto fallback: unstructured or non-tabular input"
+        )
+        assertTrue(edgeHtml.contains("""class="engine-badge engine-badge-edge""""))
+        assertTrue(edgeHtml.contains("Edge AI · qwen2.5-3b-q4_k_m.gguf"))
+        assertTrue(edgeHtml.contains("""<div class="engine-fallback-note">Auto fallback: unstructured or non-tabular input</div>"""))
+
+        val lmHtml = htmlBuilder.buildHtml(
+            document = doc,
+            engineLabel = "LM Studio · qwen2.5-14b-instruct",
+            fallbackReason = null
+        )
+        assertTrue(lmHtml.contains("""class="engine-badge engine-badge-lmstudio""""))
+        assertTrue(lmHtml.contains("LM Studio · qwen2.5-14b-instruct"))
+    }
+
+    @Test
+    fun flattenedLlmDto_mapsStringCellsToSemanticColumnsAndNumericValues() {
+        val flattenedJson = """
+            {"title":"Perp Radar","subtitle":null,"kpis":[{"label":"Win","value":"66.0%","sentiment":"POSITIVE"}],"sections":[{"type":"data_table","heading":"Active Rules","columns":["Status","Rule","N","Win%","Mean%","Worst DD%","Avg MAE%","PF"],"rows":[["[HEALTHY]","Exhaustion Fade","7*","85.7%","+2.54%","-17.80%","-0.46%","1.99"],["[HEALTHY]","Liquid Fade","25","64.0%","+1.41%","-8.20%","-0.30%","1.85"]],"footnote":null}]}
+        """.trimIndent()
+
+        val dto = json.decodeFromString<LlmReportDto>(flattenedJson)
+        val doc = dto.toReportDocument()
+        assertEquals("Perp Radar", doc.title)
+        assertEquals(1, doc.sections.size)
+
+        val table = doc.sections.first() as DataTableSection
+        assertEquals(ColumnSemantic.STATUS_BADGE, table.columns[0].semanticType)
+        assertEquals(ColumnSemantic.TEXT, table.columns[1].semanticType)
+        assertFalse(table.columns[1].alignRight)
+        assertEquals(ColumnSemantic.SAMPLE_COUNT, table.columns[2].semanticType)
+        assertTrue(table.columns[2].alignRight)
+        assertTrue(table.columns[3].alignRight) // Win%
+        assertEquals(ColumnSemantic.PNL_PERCENT, table.columns[4].semanticType)
+        assertEquals(ColumnSemantic.DRAWDOWN_PERCENT, table.columns[5].semanticType)
+        assertEquals(ColumnSemantic.DRAWDOWN_PERCENT, table.columns[6].semanticType)
+        assertTrue(table.columns[7].alignRight) // PF
+
+        val row = table.rows.first()
+        assertEquals(7.0, row[2].numericValue!!, 0.001)
+        assertEquals(85.7, row[3].numericValue!!, 0.001)
+        assertEquals(2.54, row[4].numericValue!!, 0.001)
+        assertEquals(-17.80, row[5].numericValue!!, 0.001)
+        assertEquals(-0.46, row[6].numericValue!!, 0.001)
+        assertEquals(1.99, row[7].numericValue!!, 0.001)
+
+        val html = htmlBuilder.buildHtml(doc, engineLabel = "LM Studio · qwen2.5-14b-instruct")
+        assertTrue(html.contains("badge-healthy"))
+        assertTrue(html.contains("badge-green"))
+        assertTrue(html.contains("badge-gray"))
+        assertTrue(html.contains("low-sample"))
+        assertTrue(html.contains("pnl-pos"))
+        assertTrue(html.contains("dd-severe"))
+        assertTrue(html.contains("LM Studio · qwen2.5-14b-instruct"))
+    }
+
+    @Test
+    fun lmStudioParser_normalizesUrlBuildsFlattenedSchemaAndPersistsConfig() {
+        assertEquals("http://192.168.1.50:1234", LmStudioReportParser.normalizeBaseUrl("192.168.1.50:1234/v1/models"))
+        assertEquals("http://192.168.1.100:1234", LmStudioReportParser.normalizeBaseUrl("http://192.168.1.100:1234/"))
+
+        val lmParser = LmStudioReportParser()
+        val payload = lmParser.buildChatCompletionPayload(
+            rawText = "Sample diagnostic text",
+            modelId = "qwen2.5-14b-instruct",
+            maxOutputTokens = 4096,
+            useStrictJsonSchema = true
+        )
+        assertEquals("qwen2.5-14b-instruct", payload["model"]?.jsonPrimitive?.content)
+        assertEquals("true", payload["stream"]?.jsonPrimitive?.content)
+        assertEquals(
+            "json_schema",
+            payload["response_format"]?.jsonObject?.get("type")?.jsonPrimitive?.content
+        )
+
+        val prefs = InMemorySharedPreferences()
+        val store = LlmRuntimeConfigStore(prefs)
+        assertEquals(ParserMode.AUTO, store.loadParserMode())
+        store.saveParserMode(ParserMode.LM_STUDIO)
+        assertEquals(ParserMode.LM_STUDIO, LlmRuntimeConfigStore(prefs).loadParserMode())
+
+        val savedLm = store.saveLmStudioConfig(
+            LmStudioConfig(
+                serverUrl = "http://192.168.1.42:1234",
+                maxOutputTokens = 4096,
+                detectedModelId = "qwen2.5-14b-instruct"
+            )
+        )
+        assertEquals(savedLm, LlmRuntimeConfigStore(prefs).loadLmStudioConfig())
+    }
+
+    @Test
+    fun llmRuntimeConfig_persistsAndComputesDynamicBudgetMath() {
+        val prefs = InMemorySharedPreferences()
+        val store = LlmRuntimeConfigStore(prefs)
+
+        val initial = store.load()
+        assertEquals(8192, initial.contextSize)
+        assertEquals(2048, initial.maxOutputTokens)
+        assertEquals(4, initial.threads)
+        assertEquals(512, initial.batchSize)
+        assertTrue(initial.compactJson)
+
+        val custom = LlmRuntimeConfig(
+            contextSize = 16384,
+            maxOutputTokens = 0, // Fill Remaining Context
+            threads = 6,
+            batchSize = 1024,
+            compactJson = true
+        )
+        store.save(custom)
+
+        val reloaded = LlmRuntimeConfigStore(prefs).load()
+        assertEquals(custom, reloaded)
+        assertEquals(16384 - 2450 - 64, reloaded.computeEffectiveMaxOutputTokens(2450))
+        assertEquals(256, reloaded.computeEffectiveMaxOutputTokens(16300))
+        assertTrue(reloaded.estimatedKvCacheMb() > initial.estimatedKvCacheMb())
+
+        val fixedCap = reloaded.copy(contextSize = 8192, maxOutputTokens = 2048)
+        assertEquals(2048, fixedCap.computeEffectiveMaxOutputTokens(2450))
+        assertEquals(8192 - 7000 - 64, fixedCap.computeEffectiveMaxOutputTokens(7000))
+
+        val reset = store.resetToRecommended()
+        assertEquals(LlmRuntimeConfig(), reset)
+        assertEquals(8192, store.load().contextSize)
+    }
+
+    @Test
+    fun csvTelemetryAggregator_detectsScannerCsvHeaderAndRejectsMarkdown() {
+        val csvHeader = "id,ruleId,ruleName,tag,symbol,timeframe,triggeredAtMs,trackOutcomeMinutes,targetAtMs,isResolved,entryPrice,resolvedPrice,forwardReturnPct,struct,tact,inv,crowd,trade,oiDeltaPct,oi20bPct,effortRatio,volScale,change24hPct,confirmedStage,oiRegime,flowRegime,expectedSide,directionalReturnPct"
+        assertTrue(CsvTelemetryAggregator.isRawTelemetryCsv(csvHeader))
+        assertTrue(CsvTelemetryAggregator.isRawTelemetryCsv("\uFEFF\n  \n$csvHeader\n"))
+        assertFalse(CsvTelemetryAggregator.isRawTelemetryCsv(SampleReports.PERP_RADAR_SAMPLE))
+        assertFalse(CsvTelemetryAggregator.isRawTelemetryCsv("## Diagnostic Summary\nid,ruleId mentioned in text"))
+        assertTrue(parser.canParse("\uFEFF$csvHeader\n"))
+    }
+
+    @Test
+    fun csvTelemetryAggregator_excludesUnresolvedAndEmptyReturnRowsFromMath() {
+        val csv = buildString {
+            appendLine("id,ruleId,ruleName,tag,symbol,timeframe,triggeredAtMs,trackOutcomeMinutes,targetAtMs,isResolved,entryPrice,resolvedPrice,forwardReturnPct,struct,tact,inv,crowd,trade,oiDeltaPct,oi20bPct,effortRatio,volScale,change24hPct,confirmedStage,oiRegime,flowRegime,expectedSide,directionalReturnPct")
+            appendLine("1,r1,Alpha Fade,TAG,BTCUSDT,1m,1000,30,2000,true,100,102,2.0,10,10,0,90,60,0.1,1.0,0.5,1.0,5.0,EARLY BULL,NEW SHORTS,THIN-ASK DRIFT,LONG,2.00")
+            appendLine("2,r1,Alpha Fade,TAG,ETHUSDT,1m,1000,30,2000,true,100,99,-1.0,10,10,0,90,60,0.1,1.0,0.5,1.0,5.0,EARLY BULL,NEW SHORTS,THIN-ASK DRIFT,SHORT,-1.00")
+            appendLine("3,r1,Alpha Fade,TAG,SOLUSDT,1m,1000,30,2000,false,100,,,10,10,0,90,60,0.1,1.0,0.5,1.0,5.0,EARLY BULL,NEW SHORTS,THIN-ASK DRIFT,LONG,9.99")
+            appendLine("4,r1,Alpha Fade,TAG,XRPUSDT,1m,1000,30,2000,true,100,,,10,10,0,90,60,0.1,1.0,0.5,1.0,5.0,EARLY BULL,NEW SHORTS,THIN-ASK DRIFT,SHORT,")
+            appendLine("5,r1,Alpha Fade,TAG,DOGEUSDT,1m,1000,30,2000,TRUE,100,100,0.0,10,10,0,90,60,0.1,1.0,0.5,1.0,5.0,EARLY BULL,NEW SHORTS,THIN-ASK DRIFT,LONG,NaN")
+        }
+
+        val doc = parser.parse(csv)
+        assertEquals("Trading Telemetry Performance Report", doc.title)
+        assertEquals("Total Signals Logged: 5 | Resolved: 2 | Unresolved: 3", doc.subtitle)
+
+        assertEquals(4, doc.kpis.size)
+        assertEquals("Resolved Trades", doc.kpis[0].label)
+        assertEquals("2", doc.kpis[0].value)
+        assertEquals("Overall Win Rate", doc.kpis[1].label)
+        assertEquals("50.0%", doc.kpis[1].value)
+        assertEquals("Net Return", doc.kpis[2].label)
+        assertEquals("+1.00%", doc.kpis[2].value)
+        assertEquals("Avg Return / Trade", doc.kpis[3].label)
+        assertEquals("+0.500%", doc.kpis[3].value)
+    }
+
+    @Test
+    fun csvTelemetryAggregator_normalizesBlankExpectedSideToUnspecified() {
+        val csv = """
+            id,ruleId,ruleName,symbol,isResolved,confirmedStage,oiRegime,flowRegime,expectedSide,directionalReturnPct
+            1,r1,Rule One,BTCUSDT,true,EARLY BULL,NEUTRAL,BALANCED FLOW,,1.25
+            2,r1,Rule One,ETHUSDT,true,EARLY BULL,NEUTRAL,BALANCED FLOW,   ,-0.25
+            3,r1,Rule One,SOLUSDT,true,EARLY BULL,NEUTRAL,BALANCED FLOW,SHORT,0.50
+        """.trimIndent()
+
+        val doc = CsvTelemetryAggregator.parseToReportDocument(csv)
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        val directionTable = tables.last()
+        assertEquals("Performance by Direction (LONG vs SHORT)", directionTable.heading)
+        assertEquals(2, directionTable.rows.size)
+        assertEquals("UNSPECIFIED", directionTable.rows[0][0].rawText)
+        assertEquals("2", directionTable.rows[0][1].rawText)
+        assertEquals("50.0%", directionTable.rows[0][2].rawText)
+        assertEquals("+1.00%", directionTable.rows[0][3].rawText)
+        assertEquals("+0.500%", directionTable.rows[0][4].rawText)
+        assertEquals("SHORT", directionTable.rows[1][0].rawText)
+    }
+
+    @Test
+    fun csvTelemetryAggregator_allBreakdownTablesReconcileToResolvedCountAndNetReturn() {
+        val csv = """
+            id,ruleId,ruleName,symbol,isResolved,confirmedStage,oiRegime,flowRegime,expectedSide,directionalReturnPct
+            1,r1,Fade A,BTCUSDT,true,BULL EXHAUSTION,NEW SHORTS,EXPANSIVE SELLING,SHORT,3.20
+            2,r1,Fade A,ETHUSDT,true,BULL EXHAUSTION,NEW SHORTS,THIN-BID DROP,SHORT,-1.10
+            3,r2,Trend B,SOLUSDT,true,EARLY BULL,NEUTRAL,THIN-ASK DRIFT,LONG,2.45
+            4,r2,Trend B,AVAXUSDT,true,DISTRIBUTION,LONG EXIT,BALANCED FLOW,LONG,-0.80
+            5,r3,Snap C,MIRAUSDT,true,LATE-STAGE BEAR,NEW LONGS,SHORT TRAP,,0.75
+            6,r3,Snap C,TAIKOUSDT,false,LATE-STAGE BEAR,NEW LONGS,SHORT TRAP,SHORT,5.00
+        """.trimIndent()
+
+        val doc = CsvTelemetryAggregator.parseToReportDocument(csv)
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(6, tables.size)
+
+        val expectedResolved = 5
+        val expectedNetReturn = 3.20 - 1.10 + 2.45 - 0.80 + 0.75 // 4.50
+
+        for (table in tables) {
+            val totalTradesInTable = table.rows.sumOf { it[1].numericValue?.toInt() ?: 0 }
+            val totalNetInTable = table.rows.sumOf { it[3].numericValue ?: 0.0 }
+            assertEquals("Resolved count mismatch in ${table.heading}", expectedResolved, totalTradesInTable)
+            assertEquals("Net return mismatch in ${table.heading}", expectedNetReturn, totalNetInTable, 1e-6)
+        }
+
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("Trading Telemetry Performance Report"))
+        assertTrue(html.contains("low-sample"))
+        assertTrue(html.contains("pnl-pos"))
+        assertTrue(html.contains("pnl-neg"))
+    }
+
+    @Test
+    fun csvTelemetryAggregator_compactMarkdownSummaryCompressesLargeCsvUnderLimit() {
+        val header = "id,ruleId,ruleName,tag,symbol,timeframe,triggeredAtMs,trackOutcomeMinutes,targetAtMs,isResolved,entryPrice,resolvedPrice,forwardReturnPct,struct,tact,inv,crowd,trade,oiDeltaPct,oi20bPct,effortRatio,volScale,change24hPct,confirmedStage,oiRegime,flowRegime,expectedSide,directionalReturnPct"
+        val stages = listOf("EARLY BULL", "ESTABLISHED BULL", "LATE-STAGE BULL", "BULL EXHAUSTION", "DISTRIBUTION", "LATE-STAGE BEAR")
+        val oiRegimes = listOf("NEW SHORTS", "NEW LONGS", "LONG EXIT", "SHORT EXIT", "NEUTRAL")
+        val flowRegimes = listOf("THIN-ASK DRIFT", "EXPANSIVE SELLING", "EXPANSIVE BUYING", "BALANCED FLOW", "SHORT TRAP")
+
+        val sb = StringBuilder(800_000)
+        sb.appendLine(header)
+        var expectedRule0Trades = 0
+        var expectedRule0Return = 0.0
+
+        for (i in 0 until 2600) {
+            val ruleIdx = i % 25
+            val ruleName = "Strategy Rule #$ruleIdx"
+            val symbol = "SYM${i % 45}USDT"
+            val resolved = (i % 50) != 0
+            val ret = if (i % 3 == 0) -0.45 else 1.15
+            val side = when (i % 10) {
+                0 -> ""
+                1, 2, 3, 4 -> "LONG"
+                else -> "SHORT"
+            }
+            if (resolved && ruleIdx == 0) {
+                expectedRule0Trades++
+                expectedRule0Return += ret
+            }
+            sb.append("out_$i,rule_$ruleIdx,$ruleName,TAG,$symbol,1m,1797000000,30,1797001800,$resolved,1.0,1.01,0.5,50,50,20,80,60,0.2,5.0,0.4,1.0,12.0,")
+                .append(stages[i % stages.size]).append(',')
+                .append(oiRegimes[i % oiRegimes.size]).append(',')
+                .append(flowRegimes[i % flowRegimes.size]).append(',')
+                .append(side).append(',')
+                .append(if (resolved) String.format(java.util.Locale.US, "%.4f", ret) else "")
+                .append('\n')
+        }
+
+        val largeCsv = sb.toString()
+        assertTrue(largeCsv.length > 400_000)
+
+        val summary = CsvTelemetryAggregator.toCompactMarkdownSummary(largeCsv)
+        assertTrue("Expected compact summary < 8000 chars, got ${summary.length}", summary.length < 8_000)
+        assertTrue(summary.contains("Performance by Rule / Strategy"))
+        assertTrue(summary.contains("Performance by Symbol (Top 20)"))
+        assertTrue(summary.contains("Performance by Direction (LONG vs SHORT)"))
+        assertTrue(summary.contains("UNSPECIFIED"))
+
+        val expectedNetFormatted = String.format(java.util.Locale.US, "%+.2f%%", expectedRule0Return)
+        assertTrue(
+            "Expected Rule #0 total ($expectedRule0Trades, $expectedNetFormatted) in summary",
+            summary.contains("Strategy Rule #0 | $expectedRule0Trades |") && summary.contains(expectedNetFormatted)
+        )
+
+        val inspection = CsvTelemetryAggregator.inspectInput(largeCsv)
+        assertTrue(inspection.isRawCsv)
+        assertEquals(2600, inspection.detectedCsvRowCount)
+    }
+
+    @Test
+    fun deterministicParser_parsesDiagnosticSnapshotV1JsonIntoFullDossier() {
+        val snapshotJson = sampleDiagnosticSnapshotV1Json()
+        assertTrue(DiagnosticSnapshotParser.isDiagnosticSnapshotJson(snapshotJson))
+        assertTrue(parser.canParse(snapshotJson))
+        assertEquals("Deterministic Snapshot v1 Fast-Path", parser.resolveFastPathEngineLabel(snapshotJson))
+
+        val doc = parser.parse(snapshotJson)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)", doc.title)
+        val subtitle = doc.subtitle!!
+        assertTrue(subtitle.contains("PerpRadarAnalyzer Export"))
+        assertTrue(subtitle.contains("Calculator v3.2.0"))
+        assertTrue(subtitle.contains("Delta +142 trades"))
+
+        assertEquals(6, doc.kpis.size)
+        assertEquals("System Health", doc.kpis[0].label)
+        assertEquals("[WATCH]", doc.kpis[0].value)
+        assertEquals("Resolved Signals", doc.kpis[1].label)
+        assertEquals("1359 / 1420", doc.kpis[1].value)
+        assertEquals("Active Portfolio P4", doc.kpis[4].label)
+        assertTrue(doc.kpis[4].value.contains("PF 2.15"))
+        assertEquals("Paper Bot Net / Gross", doc.kpis[5].label)
+        assertTrue(doc.kpis[5].value.contains("+18.42% (n=286)"))
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertTrue("Expected >= 7 tables in snapshot dossier, got ${tables.size}", tables.size >= 7)
+        assertEquals("2. Active Rules Performance & Signal-vs-Bot Attribution", tables[0].heading)
+        assertEquals(11, tables[0].columns.size)
+        assertEquals(4, tables[0].rows.size)
+        assertEquals("[HEALTHY]", tables[0].rows[0][0].rawText)
+        assertEquals("[LOW_SAMPLE]", tables[0].rows[1][0].rawText) // n=2, win=100% must never be green
+        assertEquals("[BLEEDING]", tables[0].rows[2][0].rawText)
+        assertEquals("[DISABLED]", tables[0].rows[3][0].rawText)
+
+        assertTrue(tables.any { it.heading == "3. Portfolio Backtest (P1–P4)" })
+        assertTrue(tables.any { it.heading == "3B. Incumbent vs. Challenger Candidates" })
+        assertTrue(tables.any { it.heading == "4A. Short Regime Breakdown" })
+        assertTrue(tables.any { it.heading == "4B. Long Regime Breakdown" })
+        assertTrue(tables.any { it.heading == "4C. 2-Way Cross-Dimension Interactions (N >= 15)" })
+        assertTrue(tables.any { it.heading == "5A. Top Symbol Contributors" })
+        assertTrue(tables.any { it.heading == "5B. Worst Symbol Detractors" })
+        assertTrue(tables.any { it.heading == "6. Paper Bot Execution Quality & Cost Realism" })
+
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        assertTrue(callouts.any { it.title == "1. System Health & Delta Summary" })
+        assertTrue(callouts.any { it.title == "Rule Parity & Overlap Diagnostics" })
+        assertTrue(callouts.any { it.title == "Weighted Score Tiers" })
+        assertTrue(callouts.any { it.title == "5. Symbol Contribution Concentration" })
+        assertTrue(callouts.any { it.title == "6B. Execution & Contradiction Sub-Slices" })
+        assertTrue(callouts.any { it.title == "7A. Machine-Identified Findings" })
+        assertTrue(callouts.any { it.title == "7B. Final Research Decisions" })
+
+        // Malformed JSON containing snapshot keys must fail gracefully without crashing
+        val malformed = """{"schemaVersion":1,"systemHealth":{"status":"WATCH","ruleDiagnostics": [BROKEN"""
+        assertFalse(parser.canParse(malformed))
+        assertEquals(null, DiagnosticSnapshotParser.tryParseToReportDocument(malformed))
+    }
+
+    @Test
+    fun reportHtmlBuilder_rendersFourTierBadgesAndMutesLowSampleRows() {
+        val snapshotJson = sampleDiagnosticSnapshotV1Json()
+        val doc = parser.parse(snapshotJson)
+        val engineLabel = parser.resolveFastPathEngineLabel(snapshotJson)
+        val html = htmlBuilder.buildHtml(doc, engineLabel = engineLabel)
+
+        assertTrue(html.contains("Deterministic Snapshot v1 Fast-Path"))
+        assertTrue(html.contains("badge-green"))
+        assertTrue(html.contains("badge-amber"))
+        assertTrue(html.contains("badge-red"))
+        assertTrue(html.contains("badge-gray"))
+        assertTrue(html.contains("tr.low-sample td.pnl-pos"))
+
+        // Low-sample rule row (n=2, 100.0% win, +4.85%) must be muted as low-sample + badge-gray, never badge-green
+        val tinyRuleIdx = html.indexOf("Tiny Sample Miracle")
+        assertTrue(tinyRuleIdx > 0)
+        val rowStart = html.lastIndexOf("<tr", tinyRuleIdx)
+        val rowEnd = html.indexOf("</tr>", tinyRuleIdx)
+        val tinyRowHtml = html.substring(rowStart, rowEnd)
+        assertTrue(tinyRowHtml.contains("""class="low-sample""""))
+        assertTrue(tinyRowHtml.contains("2*"))
+        assertTrue(tinyRowHtml.contains("badge-gray"))
+        assertFalse(tinyRowHtml.contains("badge-green"))
+    }
+
+    @Test
+    fun deterministicParser_parsesUpgradedSevenSectionMarkdownDossierAndLegacyReports() {
+        val markdownV1 = """
+            # PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)
+            Source: PerpRadar Export • Calculator v3.2.0
+            System Health: [WATCH] | Resolved Signals: 1359 / 1420 | Short Baseline: 63.5% (+0.87%) | Active Portfolio P4: PF 2.15
+
+            ## 1. System Health & Delta Summary
+            - Rule Fleet Health: Active: 8 | Healthy: 5 | Bleeding: 1 | Disabled: 2
+            - Newly Bleeding Rules: Late Long Chase
+            - Bot Gross -> Net Drift: +22.10% -> +18.42%
+
+            ## 2. Active Rules Performance & Signal-vs-Bot Attribution
+            | Status | Rule | Side | N | Win% | RawMean% | Winsor% | Stability |
+            | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+            | [HEALTHY] | Crowded Liquid Exhaustion Fade | SHORT | 297 | 66.0% | +1.10% | +0.94% | [STABLE_EDGE] |
+            | [WATCH] | Thin-Ask Drift Exhaustion Fade | SHORT | 16 | 62.5% | +0.64% | +0.52% | [REGIME_DEPENDENT] |
+            | [BLEEDING] | Late Long Chase | LONG | 44 | 34.1% | -0.88% | -0.74% | [DETERIORATING_EDGE] |
+            | [DISABLED] | Legacy Scalp Rule | SHORT | 18 | 44.4% | -0.21% | -0.18% | [INSUFFICIENT_SAMPLE] |
+
+            ## 3. Portfolio Backtest & Incumbent vs. Challenger
+            | Portfolio | Trades | Win% | Avg% | PF | MaxDD% | OOS (40%) |
+            | --- | ---: | ---: | ---: | ---: | ---: | --- |
+            | P4: Weighted Score (>= 60) | 92 | 68.5% | +1.44% | 2.15 | -18.2% | n=37, win=70.3%, avg=+1.58% |
+            Weighted Score Tiers: Tier A (>= 70): n=15 (73.3%, +2.20%) | Tier B (60..69): n=34 (70.6%, +1.35%) | Tier C (50..59): n=43 (58.1%, +0.90%)
+
+            ### 3B. Incumbent vs. Challenger Candidates
+            | Decision | Candidate | Side | N | Win% | Mean% | Reason |
+            | --- | --- | --- | ---: | ---: | ---: | --- |
+            | [PROMOTE_CANDIDATE] | Compiled OI Fade v2 | SHORT | 128 | 71.9% | +1.96% | Higher OOS PF |
+            | [REJECT] | Unfiltered Momentum Long | LONG | 65 | 41.5% | -0.55% | Negative expectancy |
+
+            ## 4. Market Regime Breakdowns & 2-Way Interaction Matrix
+            | Dimension | Slice | N | Win% | RawMean% | Winsor% | Stability |
+            | --- | --- | ---: | ---: | ---: | ---: | --- |
+            | Stage | BULL EXHAUSTION | 36 | 72.2% | +0.98% | +0.86% | [STABLE_EDGE] |
+
+            ## 5. Symbol Diagnostics & Contribution Concentration
+            - [CONCENTRATION_WARNING] Top-3 Positive Share: 54.2% of total net edge
+            | Symbol | N | Win% | Sum% | RawMean% | MaxDD% |
+            | --- | ---: | ---: | ---: | ---: | ---: |
+            | MIRAUSDT | 42 | 71.4% | +48.30% | +1.15% | -6.40% |
+
+            ## 6. Paper Bot Execution Quality & Cost Realism
+            | Exit Reason | N | Win% | Gross% | Net% | PF | Avg MAE% |
+            | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+            | TAKE_PROFIT | 126 | 100.0% | +10.25% | +9.68% | 4.80 | -0.20% |
+
+            ## 7. Machine-Identified Findings & Final Research Decisions
+            - [TOXIC_CONCENTRATION] Concentrated Top-3 Symbol Dependence: Monitor sizing caps
+            - Confirmed Strengths: Crowded Liquid Exhaustion Fade | Compiled OI Fade v2
+            - Confirmed Weaknesses: Late Long Chase
+        """.trimIndent()
+
+        assertTrue(parser.canParse(markdownV1))
+        val doc = parser.parse(markdownV1)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)", doc.title)
+        assertTrue(doc.kpis.size >= 3)
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertEquals(6, tables.size)
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[0].columns[0].semanticType)
+        assertEquals(ColumnSemantic.PNL_PERCENT, tables[0].columns[5].semanticType) // RawMean%
+        assertEquals(ColumnSemantic.PNL_PERCENT, tables[0].columns[6].semanticType) // Winsor%
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[0].columns[7].semanticType) // Stability
+        assertEquals(ColumnSemantic.STATUS_BADGE, tables[2].columns[0].semanticType) // Decision
+
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("badge-green"))
+        assertTrue(html.contains("badge-amber"))
+        assertTrue(html.contains("badge-red"))
+        assertTrue(html.contains("badge-gray"))
+        assertTrue(html.contains("7. Machine-Identified Findings"))
+
+        // Legacy 5-section report continues to parse identically
+        val legacyDoc = parser.parse(SampleReports.PERP_RADAR_SAMPLE)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC REPORT", legacyDoc.title)
+        assertEquals(6, legacyDoc.sections.filterIsInstance<DataTableSection>().size)
+    }
+
+    private fun sampleDiagnosticSnapshotV1Json(): String = """
+        {
+          "schemaVersion": 1,
+          "sourceLabel": "PerpRadarAnalyzer Export",
+          "calculatorVersion": "v3.2.0",
+          "systemHealth": {
+            "status": "WATCH",
+            "statusReasons": ["Elevated symbol concentration on MIRAUSDT", "1 rule flagged bleeding"],
+            "totalSignals": 1420,
+            "resolvedSignals": 1359,
+            "activeRuleCount": 8,
+            "healthyRuleCount": 5,
+            "bleedingRuleCount": 1,
+            "disabledRuleCount": 2,
+            "shortBaseline": {"n": 345, "winRatePct": 63.5, "meanPct": 0.87},
+            "longBaseline": {"n": 225, "winRatePct": 44.4, "meanPct": -0.22}
+          },
+          "deltaFromPrevious": {
+            "summaryLine": "Delta +142 trades vs prev snapshot",
+            "newlyBleedingRules": ["Late Long Chase"],
+            "newlyHealthyRules": ["Crowded NEW SHORTS Exhaustion Fade"]
+          },
+          "schemaIntegrity": {
+            "warnings": ["2 rows missing optional effortRatio"]
+          },
+          "ruleDiagnostics": [
+            {
+              "ruleId": "crowded_exhaustion_fade_v1",
+              "ruleName": "Crowded Liquid Exhaustion Fade",
+              "side": "SHORT",
+              "status": "HEALTHY",
+              "n": 297,
+              "winRatePct": 66.0,
+              "winCiLowPct": 60.4,
+              "winCiHighPct": 71.2,
+              "rawMeanPct": 1.10,
+              "winsorMeanPct": 0.94,
+              "probMeanGtZero": 0.99,
+              "isMeanPct": 1.02,
+              "oosMeanPct": 1.21,
+              "stability": "STABLE_EDGE",
+              "botTrades": 112,
+              "botGrossPct": 14.20,
+              "botNetPct": 12.10
+            },
+            {
+              "ruleId": "tiny_sample_miracle",
+              "ruleName": "Tiny Sample Miracle",
+              "side": "LONG",
+              "status": "HEALTHY",
+              "n": 2,
+              "winRatePct": 100.0,
+              "rawMeanPct": 4.85,
+              "winsorMeanPct": 4.85,
+              "probMeanGtZero": 0.72,
+              "stability": "LOW_SAMPLE",
+              "botTrades": 0
+            },
+            {
+              "ruleId": "late_long_chase",
+              "ruleName": "Late Long Chase",
+              "side": "LONG",
+              "status": "BLEEDING",
+              "n": 44,
+              "winRatePct": 34.1,
+              "rawMeanPct": -0.88,
+              "winsorMeanPct": -0.74,
+              "probMeanGtZero": 0.08,
+              "isMeanPct": -0.45,
+              "oosMeanPct": -1.32,
+              "stability": "DETERIORATING_EDGE",
+              "botTrades": 18,
+              "botGrossPct": -4.10,
+              "botNetPct": -5.60
+            },
+            {
+              "ruleId": "legacy_scalp",
+              "ruleName": "Legacy Scalp",
+              "side": "SHORT",
+              "status": "DISABLED",
+              "n": 18,
+              "winRatePct": 44.4,
+              "rawMeanPct": -0.21,
+              "winsorMeanPct": -0.18,
+              "probMeanGtZero": 0.35,
+              "stability": "INSUFFICIENT_SAMPLE",
+              "botTrades": 0
+            }
+          ],
+          "bullExhaustionParity": {
+            "summary": "Matched 36/36 signals (0.00% drift)",
+            "expectedCount": 36,
+            "matchedCount": 36,
+            "driftPct": 0.0,
+            "isParityBroken": false
+          },
+          "ruleOverlapMatrix": [
+            {"ruleA": "Crowded Liquid Exhaustion Fade", "ruleB": "Overextended Exhaustion Recorder", "jaccard": 0.38, "note": "High overlap on short fades"}
+          ],
+          "portfolioBacktest": {
+            "portfolios": [
+              {"id": "P1", "name": "P1: Raw Exhaustion Fade", "trades": 345, "winRatePct": 63.5, "avgReturnPct": 0.87, "profitFactor": 1.59, "maxDrawdownPct": 32.3, "oosTrades": 138, "oosWinRatePct": 63.8, "oosMeanPct": 1.22},
+              {"id": "P2", "name": "P2: Hard-Filtered Reversal", "trades": 28, "winRatePct": 57.1, "avgReturnPct": 0.42, "profitFactor": 1.28, "maxDrawdownPct": 14.0, "oosTrades": 11, "oosWinRatePct": 54.5, "oosMeanPct": 0.31},
+              {"id": "P3", "name": "P3: Weighted Score (>= 50)", "trades": 140, "winRatePct": 67.1, "avgReturnPct": 1.25, "profitFactor": 1.98, "maxDrawdownPct": 22.1, "oosTrades": 56, "oosWinRatePct": 67.9, "oosMeanPct": 1.38},
+              {"id": "P4", "name": "P4: Weighted Score (>= 60)", "trades": 92, "winRatePct": 68.5, "avgReturnPct": 1.44, "profitFactor": 2.15, "maxDrawdownPct": 18.2, "oosTrades": 37, "oosWinRatePct": 70.3, "oosMeanPct": 1.58}
+            ],
+            "scoreTiers": [
+              {"label": "Tier A (>= 70)", "trades": 18, "winRatePct": 77.8, "avgReturnPct": 2.35},
+              {"label": "Tier B (60..69)", "trades": 74, "winRatePct": 66.2, "avgReturnPct": 1.22},
+              {"label": "Tier C (50..59)", "trades": 48, "winRatePct": 64.6, "avgReturnPct": 0.89}
+            ],
+            "candidates": [
+              {"decision": "PROMOTE_CANDIDATE", "candidateName": "Compiled OI Fade v2", "side": "SHORT", "n": 128, "winRatePct": 71.9, "meanPct": 1.96, "probMeanGtZero": 0.99, "incumbentName": "Overextended Exhaustion", "reason": "Superior OOS Sharpe"},
+              {"decision": "RETEST", "candidateName": "Thin-Ask Drift Tight SL", "side": "SHORT", "n": 34, "winRatePct": 58.8, "meanPct": 0.62, "probMeanGtZero": 0.78, "incumbentName": "Thin-Ask Drift", "reason": "Need larger OOS sample"},
+              {"decision": "REJECT", "candidateName": "Unfiltered Momentum Long", "side": "LONG", "n": 65, "winRatePct": 41.5, "meanPct": -0.55, "probMeanGtZero": 0.12, "incumbentName": "Bull Trend Harvester", "reason": "Negative expectancy"}
+            ]
+          },
+          "shortRegimeBreakdown": [
+            {"dimension": "Stage", "slice": "BULL EXHAUSTION", "n": 36, "winRatePct": 72.2, "rawMeanPct": 0.98, "winsorMeanPct": 0.86, "probMeanGtZero": 0.96, "stability": "STABLE_EDGE"}
+          ],
+          "longRegimeBreakdown": [
+            {"dimension": "Stage", "slice": "EARLY BULL", "n": 140, "winRatePct": 51.4, "rawMeanPct": 0.20, "winsorMeanPct": 0.16, "probMeanGtZero": 0.74, "stability": "REGIME_DEPENDENT"}
+          ],
+          "regimeInteractions": [
+            {"matrix": "Stage x OI", "dimA": "LATE-STAGE BEAR", "dimB": "NEW SHORTS", "n": 58, "winRatePct": 70.7, "meanPct": 1.65, "upliftPct": 0.78, "probMeanGtZero": 0.98, "stability": "IMPROVING_EDGE"}
+          ],
+          "symbolDiagnostics": {
+            "concentrationWarning": true,
+            "concentrationNote": "Top 3 symbols generate >50% of positive PnL",
+            "top1PositiveSharePct": 24.5,
+            "top3PositiveSharePct": 54.2,
+            "top5PositiveSharePct": 71.0,
+            "top1NegativeSharePct": 19.4,
+            "top3NegativeSharePct": 43.8,
+            "topContributors": [
+              {"symbol": "MIRAUSDT", "n": 42, "winRatePct": 71.4, "sumPct": 48.30, "rawMeanPct": 1.15, "winsorMeanPct": 1.02, "maxDrawdownPct": 6.40, "botTrades": 19, "botNetPct": 11.40}
+            ],
+            "worstDetractors": [
+              {"symbol": "AIAUSDT", "n": 24, "winRatePct": 33.3, "sumPct": -16.80, "rawMeanPct": -0.70, "winsorMeanPct": -0.58, "maxDrawdownPct": 18.50, "botTrades": 10, "botNetPct": -6.20}
+            ]
+          },
+          "executionDiagnostics": {
+            "closedTrades": 286,
+            "grossRoePct": 22.10,
+            "netRoePct": 18.42,
+            "costDragSummary": "Fees + funding reduced ROE by -3.68% across 286 fills",
+            "exitReasons": [
+              {"exitReason": "TAKE_PROFIT", "n": 126, "winRatePct": 100.0, "grossPct": 10.25, "netPct": 9.68, "profitFactor": 4.80, "avgMaePct": 0.20, "mfeCapturePct": 74.5, "avgDuration": "18m"},
+              {"exitReason": "STOP_LOSS", "n": 103, "winRatePct": 0.0, "grossPct": -6.10, "netPct": -6.65, "profitFactor": 0.0, "avgMaePct": 0.56, "mfeCapturePct": 12.0, "avgDuration": "11m"}
+            ],
+            "subSlices": [
+              {"label": "Invalidation Contradiction Score >= 75", "n": 42, "winRatePct": 50.0, "grossRoePct": 1.85, "netRoePct": 0.58},
+              {"label": "DCA 2+ Entries", "n": 14, "winRatePct": 57.1, "grossRoePct": 2.40, "netRoePct": 1.12}
+            ]
+          },
+          "machineFindings": [
+            {"code": "TOXIC_CONCENTRATION", "title": "Top-3 Symbol Dominance", "severity": "MEDIUM", "summary": "MIRAUSDT drives 24.5% of gross edge.", "recommendation": "Cap single-symbol allocation"},
+            {"code": "INTERACTION_EDGE", "title": "Bear Squeeze + New Shorts", "severity": "LOW", "summary": "2-way slice yields +1.65% mean.", "recommendation": "Prioritize in P4 scoring"},
+            {"code": "OOS_DEGRADATION", "title": "Late Long Chase Decay", "severity": "HIGH", "summary": "OOS mean fell from -0.45% to -1.32%.", "recommendation": "Keep disabled"},
+            {"code": "EXECUTION_DRAG", "title": "Contradiction Exit Slippage", "severity": "MEDIUM", "summary": "High MAE on early contradiction exits.", "recommendation": "Tighten trigger threshold"},
+            {"code": "COST_EROSION", "title": "Funding & Taker Fee Drag", "severity": "MEDIUM", "summary": "Cost drag consumes 16.6% of gross ROE.", "recommendation": "Prefer limit exits"}
+          ],
+          "researchDecisions": {
+            "confirmedStrengths": ["Crowded Liquid Exhaustion Fade", "Compiled OI Fade v2"],
+            "confirmedWeaknesses": ["Late Long Chase"],
+            "uncertainLowSample": ["Tiny Sample Miracle (n=2)"],
+            "activeExperiments": ["Thin-Ask Drift Tight SL"],
+            "candidateExperiments": ["Stage x OI P4 Weighting"],
+            "doNotModify": ["Bull Exhaustion Benchmark Faithful v1"]
+          }
+        }
+    """.trimIndent()
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = data.toMutableMap()
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            @Suppress("UNCHECKED_CAST") (data[key] as? MutableSet<String>) ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = EditorImpl()
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        private inner class EditorImpl : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { if (key != null) pending[key] = values }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                for ((k, v) in pending) {
+                    if (v == null) data.remove(k) else data[k] = v
+                }
+            }
+        }
+    }
+}

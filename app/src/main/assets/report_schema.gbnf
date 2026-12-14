@@ -1,0 +1,30 @@
+# DossierAI LlmReportDto GBNF Grammar (Flattened Compact Single-Line JSON)
+# Maps to data/parser/LlmReportDto.kt -> domain/model/ReportSchema.kt
+
+root ::= ws object ws
+object ::= "{\"title\":" string ",\"subtitle\":" nullable-string ",\"kpis\":" kpi-list ",\"sections\":" section-list "}"
+
+kpi-list ::= "[" (kpi-metric ("," kpi-metric)*)? "]"
+kpi-metric ::= "{\"label\":" string ",\"value\":" string ",\"sentiment\":" sentiment "}"
+sentiment ::= "\"POSITIVE\"" | "\"NEGATIVE\"" | "\"NEUTRAL\""
+
+section-list ::= "[" (report-section ("," report-section)*)? "]"
+report-section ::= data-table-section | callout-section | code-logic-section
+
+data-table-section ::= "{\"type\":\"data_table\",\"heading\":" string ",\"columns\":" column-list ",\"rows\":" row-list ",\"footnote\":" nullable-string "}"
+column-list ::= "[" (string ("," string)*)? "]"
+row-list ::= "[" (row-cells ("," row-cells)*)? "]"
+row-cells ::= "[" string ("," string)* "]"
+
+callout-section ::= "{\"type\":\"callout\",\"title\":" nullable-string ",\"items\":" callout-item-list "}"
+callout-item-list ::= "[" (callout-item ("," callout-item)*)? "]"
+callout-item ::= "{\"label\":" string ",\"value\":" string ",\"detail\":" nullable-string ",\"sentiment\":" sentiment "}"
+
+code-logic-section ::= "{\"type\":\"code_logic\",\"heading\":" string ",\"entries\":" logic-entry-list "}"
+logic-entry-list ::= "[" (logic-entry ("," logic-entry)*)? "]"
+logic-entry ::= "{\"name\":" string ",\"expression\":" string ",\"metricsSummary\":" nullable-string "}"
+
+nullable-string ::= string | "null"
+
+string ::= "\"" ([^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""
+ws ::= [ \t\n\r]*
