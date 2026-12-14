@@ -693,7 +693,7 @@ class PipelineUnitTest {
         assertTrue(callouts.any { it.title == "5. Symbol Contribution Concentration" })
         assertTrue(callouts.any { it.title == "6B. Execution & Contradiction Sub-Slices" })
         assertTrue(callouts.any { it.title == "7A. Machine-Identified Findings" })
-        assertTrue(callouts.any { it.title == "7B. Final Research Decisions" })
+        assertTrue(callouts.any { it.title == "7C. Final Research Decision Summary" })
 
         // Malformed JSON containing snapshot keys must fail gracefully without crashing
         val malformed = """{"schemaVersion":1,"systemHealth":{"status":"WATCH","ruleDiagnostics": [BROKEN"""
@@ -1104,6 +1104,259 @@ class PipelineUnitTest {
         assertTrue(html.contains("badge-amber\">DEPENDENCE_WARNING") || html.contains("DEPENDENCE_WARNING"))
         assertTrue(html.contains("badge-red\">[ACTIVE_BLEEDING]"))
         assertTrue(html.contains("badge-gray\">[NO_DATA]"))
+    }
+
+    @Test(timeout = 5000L)
+    fun deterministicParser_parsesFullMultiSectionV11MarkdownDossierWithH4HeadingsWrappedCellsAndBoldBullets() {
+        val fullV11Dossier = """
+            # PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)
+            Source: scanner_telemetry_sync | Calculator: 2.1.0
+
+            ## 1. System Health & Executive Summary
+            **Status:** `[WATCH]` — P4 PF 1.95 >= 1.10 but OOS mean -0.54% <= 0%; 2/6 active rules (N>=10) bleeding
+            **Delta vs Previous:** Status WATCH->WATCH | Resolved +0 | ShortMean +0.00% | P4 OOS +0.00%
+            - **Signals:** 2476 / 2500 resolved (Directional: 2476, Observational: 0, Unresolved: 24)
+            - **Baselines:** Short (n=594) 58.1% win (+0.03%) | Long (n=404) 46.3% win (+0.03%)
+            - **Active Portfolio (P4 >= 60):** PF 1.95, MaxDD 20.4%, OOS Mean -0.54%
+            - **Paper Bot (714 closed):** Gross Exp +1.13% | Net Exp +1.12%
+            - **Rules:** 28 active (5 healthy, 5 bleeding, 18 awaiting data), 8 disabled
+
+            ## 2. Active Rules Performance & Signal-vs-Bot Attribution
+            | Op State | Rule | Side | N (Eff N) | Win% (Wilson 95% CI) | RawMean% | Winsor% | P(>0) | IS->OOS | Research State | Bot N / Gross->Net |
+            | --- | --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- | --- |
+            | [ACTIVE_HEALTHY] | Crowded Liquid Exhaustion Fade | SHORT | 615 (73) | 59.0%
+            (55.1%-62.8%) | +0.19% | +0.52% | 0.75 | +0.78%->-0.70% [FAILED_OOS] | DETERIORATING_EDGE | n=229 (+1.24%->+1.24%) |
+            | [ACTIVE_HEALTHY] | Overextended Exhaustion Recorder | SHORT | 594 (73) | 58.1% (54.1%-62.0%) | +0.03% | +0.41% | 0.56 | +0.34%->-0.45% [FAILED_OOS] | DETERIORATING_EDGE | -- |
+            | [ACTIVE_BLEEDING] | Chasing Exhaustion Long | LONG | 44 (19) | 34.1% (21.9%-48.9%) | -0.88% | -0.74% | 0.08 | -0.45%->-1.32% [FAILED_OOS] | DETERIORATING_EDGE | n=18 (-1.10%->-1.42%) |
+            | [NO_DATA] | Newly Added Observer | SHORT | 0 (0) | -- | -- | -- | -- | -- | NOT_EVALUABLE | -- |
+            BULL EXHAUSTION Parity Audit: Recorder (n=36, 72.2%, +0.98%) | Predicate >=18/45/25 (n=36, 72.2%, +0.98%) | Overlap=36 | Live: crowded_fade
+            Rule Overlap Alerts (Jaccard >= 25% within +/-60s):
+            - Crowded Liquid Exhaustion Fade <-> Overextended Exhaustion Recorder: 84.2% (594/705)
+
+            ## 3. Portfolio Backtest (P1-P4) & Incumbent vs. Challenger Evaluation
+            | Portfolio | N (Eff N) | Win% | Avg% | Winsor% | PF | MaxDD% | P(>0) | IS Mean | OOS Mean | OOS Delta | OOS Status | Stability |
+            | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- | --- |
+            | P1: Raw Exhaustion Fade | 594 (73) | 58.1% | +0.03% | +0.41% | 1.02 | 38.4% | 0.56 | +0.34% | n=238, -0.45% | -0.79% | [FAILED_OOS] | DETERIORATING_EDGE |
+            | P4: Weighted Score (>= 60) | 140 (44) | 64.3% | +0.85% | +0.92% | 1.95 | 20.4% | 0.94 | +1.76% | n=56, -0.54% | -2.30% | [FAILED_OOS] | REGIME_DEPENDENT |
+            Weighted Score Tiers: Tier A (>= 70): n=32 (71.9%, +1.40%) | Tier B (60..69): n=108 (62.0%, +0.68%) | Tier C (50..59): n=92 (56.5%, +0.25%)
+
+            ### Incumbent vs. Challenger Candidates
+            | Decision | Candidate | Side | N (Eff N) | Win% | Mean% | IS Mean | OOS Mean | OOS Delta | OOS Status | P(>0) | Incumbent | Reason |
+            | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- | --- |
+            | `[ADVANCE_TO_VALIDATION]` | Tight OI Fade v2 | SHORT | 128 (48) | 71.9% | +1.96% | +1.85% | +2.11% | +0.26% | [SURVIVED_OOS] | 0.99 | Overextended (+0.03%) | Survived OOS with effN >= 15 |
+
+            ## 4. Market Regime Breakdowns & 2-Way Interaction Matrix (N >= 15)
+            ### Short Regime Breakdown (n = 594, effN = 73)
+            | Dimension | Slice | N (Eff N) | Win% | RawMean% | Winsor% | P(>0) | Stability | Flags |
+            | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+            | Stage | BULL EXHAUSTION | 36 (29) | 72.2% | +0.98% | +0.89% | 0.97 | STABLE_EDGE | -- |
+
+            ### 2-Way Cross-Dimension Interactions (N >= 15)
+            | Matrix | Dim A | Dim B | N (Eff N) | Win% | Mean% | Uplift | P(>0) | Stability | Flags |
+            | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+            | Stage x OI | LATE-STAGE BEAR | NEW SHORTS | 58 (30) | 70.7% | +1.65% | +1.62% | 0.98 | IMPROVING_EDGE | -- |
+
+            ## 5. Symbol Diagnostics & Contribution Concentration (45 symbols)
+            - **Positive Concentration `[CONCENTRATION_WARNING]`:** Top-1 28.4% | Top-3 62.1% | Top-5 77.5%
+            - **Negative Concentration:** Top-1 22.0% | Top-3 48.0%
+
+            ### Top Contributors
+            | Symbol | N (Eff N) | Win% | Sum% | RawMean% | Winsor% | MaxDD% | Flags | Bot N / Net% |
+            | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+            | BTCUSDT | 42 (28) | 71.4% | +48.30% | +1.15% | +1.02% | 6.40% | -- | n=19 (+2.40%) |
+
+            ## 6. Paper Bot Execution Quality & Cost Realism (n = 714)
+            - **Totals:** Gross Exp +1.13% | Net Exp +1.12% | Fees ${'$'}14.20 | Funding ${'$'}3.10 | MFE Capture 0.68 | Avg Duration 16.5m
+            | Exit Reason | N | Win% | Gross% | Net% | PF | Avg MAE% | MFE Capture | Avg Dur |
+            | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+            | TAKE_PROFIT | 380 | 100.0% | +4.20% | +4.18% | 99.00 | -0.20% | 0.84 | 18.0m |
+            Invalidation Contradiction Streak: Streak 2 (n=57, 45.6% win, gross +0.35%, net +0.31%, avgMAE -0.59%) | Streak >= 3 (n=0, -- win, gross --, net --, avgMAE --)
+
+            ## 7. Machine-Identified Research Opportunities & Final Decisions
+            ### Machine-Identified Findings (Prioritized)
+            #### IMMEDIATE_RISKS
+            - `#1` `[TOXIC_CONCENTRATION]` (Symbol: BTCUSDT, n=42, effN=28, base=+0.03%, cand=+1.15%, P(>0)=0.96): Top-3 symbols drive 62.1%
+            #### VALIDATION_CANDIDATES
+            _None._
+            #### DEPENDENT_CLUSTERED
+            _None._
+            #### OOS_DEGRADATION
+            - `#2` `[OOS_DEGRADATION]` (Portfolio: P4, n=140, effN=44, base=+1.76%, cand=-0.54%, P(>0)=0.32): OOS retention negative
+            #### EXECUTION_DRAG
+            _None._
+            #### INSUFFICIENT_EVIDENCE
+            _None._
+            ### Final Research Decision Summary
+            | Entity | Finding | N (Eff N) | Evidence | Risk | State | Next Action |
+            | --- | --- | --- | --- | --- | --- | --- |
+            | Crowded Liquid Exhaustion Fade | Positive IS, negative OOS | 615 (73) | OOS -0.70% | DEPENDENCE_WARNING | ACTIVE_HEALTHY | Re-tune OOS filter |
+
+            ## 8. Methodology & Metric Definitions
+            - **RAW MEAN:** Arithmetic mean of directional forward returns.
+            - **Operational vs. Research States:** Operational state (`ACTIVE_HEALTHY`, `ACTIVE_BLEEDING`, `DISABLED`, `NO_DATA`) tracks live rule behavior.
+
+            | Stray Pipe Line Without Separator | Should Not Hang |
+        """.trimIndent()
+
+        assertTrue(parser.canParse(fullV11Dossier))
+        val doc = parser.parse(fullV11Dossier)
+        assertEquals("PERP RADAR ANALYZER — DIAGNOSTIC DOSSIER (v1)", doc.title)
+        assertEquals("Source: scanner_telemetry_sync | Calculator: 2.1.0", doc.subtitle)
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        assertTrue("Expected >= 7 tables, got ${tables.size}", tables.size >= 7)
+
+        // Wrapped cell in Section 2 row 0 must stitch cleanly into 11 columns
+        val activeRulesTable = tables.first { it.heading.startsWith("2. Active Rules Performance") }
+        assertEquals(11, activeRulesTable.columns.size)
+        assertEquals(4, activeRulesTable.rows.size)
+        assertEquals("59.0% (55.1%-62.8%)", activeRulesTable.rows[0][4].rawText)
+        assertEquals("+0.78%->-0.70% [FAILED_OOS]", activeRulesTable.rows[0][8].rawText)
+        assertEquals(615.0, activeRulesTable.rows[0][3].numericValue!!, 0.001)
+        assertEquals(0.0, activeRulesTable.rows[3][3].numericValue!!, 0.001)
+
+        // Bold labels in Section 1 must parse cleanly as CalloutItems
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        val sec1Callout = callouts.first { it.title == "1. System Health & Executive Summary" }
+        assertTrue(sec1Callout.items.any { it.label == "Status" && it.value.contains("[WATCH]") })
+        assertTrue(sec1Callout.items.any { it.label == "Signals" && it.value.contains("2476 / 2500") })
+        assertTrue(sec1Callout.items.any { it.label == "Active Portfolio (P4 >= 60)" })
+
+        // Section 7 H4 findings & Section 8 Methodology parsed without hanging or empty _None._ clutter
+        assertTrue(callouts.any { it.title == "IMMEDIATE_RISKS" })
+        assertTrue(callouts.any { it.title == "OOS_DEGRADATION" })
+        assertFalse(callouts.any { it.title == "VALIDATION_CANDIDATES" })
+        assertTrue(callouts.any { it.title == "8. Methodology & Metric Definitions" })
+
+        // No prose lines with & or <-> should leak into CodeLogicSection (RULE_01 / RULE_02)
+        val codeSections = doc.sections.filterIsInstance<com.siam.dossierai.domain.model.CodeLogicSection>()
+        assertTrue("Unexpected CodeLogicSection(s): $codeSections", codeSections.isEmpty())
+
+        // Rule Overlap Alerts transition cleanly before Section 3 Portfolio Backtest without empty-value cards
+        val overlapCallout = callouts.first { it.title?.startsWith("Rule Overlap Alerts") == true }
+        assertTrue(overlapCallout.items.none { it.value.isBlank() })
+        assertTrue(overlapCallout.items.any { it.label.contains("<->") && it.value.contains("84.2%") })
+
+        // Clean transition into Section 3 Portfolio Backtest
+        val portfolioTable = tables.first { it.heading.startsWith("3. Portfolio Backtest") }
+        assertEquals(2, portfolioTable.rows.size)
+
+        val html = htmlBuilder.buildHtml(doc)
+        assertTrue(html.contains("badge-amber\">[WATCH]"))
+        assertTrue(html.contains("badge-red\">[FAILED_OOS]"))
+        assertTrue(html.contains("badge-green\">[SURVIVED_OOS]"))
+        assertTrue(html.contains("badge-amber\">[ADVANCE_TO_VALIDATION]"))
+        assertTrue(html.contains("badge-gray\">[NO_DATA]"))
+        assertFalse("Leaked RULE_01 in HTML", html.contains("RULE_01"))
+        assertFalse("Leaked raw ** bold syntax", html.contains("**"))
+        assertFalse("Leaked raw #### heading syntax", html.contains("####"))
+        val backtickIdx = html.indexOf('`')
+        val backtickSnippet = if (backtickIdx >= 0) {
+            html.substring(maxOf(0, backtickIdx - 40), minOf(html.length, backtickIdx + 40))
+        } else {
+            ""
+        }
+        assertFalse("Leaked raw backtick syntax near: $backtickSnippet", backtickIdx >= 0)
+        assertFalse("Leaked raw stray pipe table line", html.contains("| Stray Pipe Line Without Separator"))
+        assertTrue(html.contains("display: table-header-group;"))
+        assertTrue(html.contains("break-after: avoid;"))
+    }
+
+    @Test
+    fun v111_diagnosticSnapshot_preservesAllAnalyticalMetricsAndRebuildsFinalSummaryWithoutDuplicateAwaitingData() {
+        // Inject duplicate awaiting-data entries into doNotModify + one independent protection reason to verify deduplication
+        val baseJson = samplePerpRadarAnalyzerExactSnapshotJson().replace(
+            """"doNotModify": ["P4 Weighted Score (>= 60)"],""",
+            """"doNotModify": ["P4 Weighted Score (>= 60)", "Awaiting Observer Rule", "Awaiting Observer Rule (n=0)", "Awaiting Observer Rule (Manual Benchmark Lock)"],"""
+        )
+        val doc = parser.parse(baseJson)
+
+        // 1. Verify all analytical KPIs & table values remain identical (zero analytical drift)
+        assertEquals("[DEGRADING]", doc.kpis[0].value)
+        assertEquals("590 / 640", doc.kpis[1].value)
+        assertEquals("64.2% (+0.92%)", doc.kpis[2].value)
+        assertEquals("45.0% (-0.18%)", doc.kpis[3].value)
+        assertTrue(doc.kpis[4].value.contains("PF 2.18"))
+        assertTrue(doc.kpis[4].value.contains("+1.45%"))
+        assertEquals("+1.62% (n=48)", doc.kpis[5].value)
+
+        val tables = doc.sections.filterIsInstance<DataTableSection>()
+        val rulesTable = tables.first { it.heading == "2. Active Rules Performance & Signal-vs-Bot Attribution" }
+        assertEquals("120 (88)", rulesTable.rows[0][3].rawText)
+        assertEquals("66.7% (58%..75%)", rulesTable.rows[0][4].rawText)
+        assertEquals("+1.25%", rulesTable.rows[0][5].rawText)
+        assertEquals("+1.05%", rulesTable.rows[0][6].rawText)
+        assertEquals("99%", rulesTable.rows[0][7].rawText)
+        assertTrue(rulesTable.rows[0][8].rawText.contains("+1.18%->+1.34% [SURVIVED_OOS]"))
+
+        val symTable = tables.first { it.heading == "5A. Top Symbol Contributors" }
+        assertEquals("MIRAUSDT", symTable.rows[0][0].rawText)
+        assertEquals("34 (26)", symTable.rows[0][1].rawText)
+
+        val execTable = tables.first { it.heading == "6. Paper Bot Execution Quality & Cost Realism" }
+        assertEquals("TAKE_PROFIT", execTable.rows[0][0].rawText)
+        assertEquals("0.84", execTable.rows[0][7].rawText)
+
+        // 2. Detailed Research Decision Matrix remains authoritative per-entity detail view
+        val decisionMatrix = tables.first { it.heading == "7B. Research Decision Matrix" }
+        assertEquals(2, decisionMatrix.rows.size)
+        assertEquals("Awaiting Observer Rule", decisionMatrix.rows[1][0].rawText)
+        assertEquals("0 (0)", decisionMatrix.rows[1][2].rawText)
+
+        // 3. Rebuilt Final Research Decision Summary flows in exact order without duplicate N=0 enumeration
+        val callouts = doc.sections.filterIsInstance<CalloutSection>()
+        val finalSummary = callouts.first { it.title == "7C. Final Research Decision Summary" }
+        assertEquals(
+            listOf(
+                "System Status",
+                "Confirmed Strengths",
+                "Confirmed Weaknesses",
+                "Candidate Experiments",
+                "Active Experiments",
+                "Configured / Awaiting Data",
+                "Do Not Modify"
+            ),
+            finalSummary.items.map { it.label }
+        )
+
+        val activeItem = finalSummary.items.first { it.label == "Active Experiments" }
+        assertTrue(activeItem.value.contains("Crowded Liquid Exhaustion Fade"))
+        assertFalse("Active Experiments must not duplicate N=0 awaiting rule", activeItem.value.contains("Awaiting Observer Rule"))
+
+        val awaitingItem = finalSummary.items.first { it.label == "Configured / Awaiting Data" }
+        assertEquals("Awaiting Observer Rule (SHORT, N=0)", awaitingItem.value)
+        assertEquals(
+            "All awaiting-data rules are protected from retuning until minimum evidence requirements are met.",
+            awaitingItem.detail
+        )
+
+        val doNotModifyItem = finalSummary.items.first { it.label == "Do Not Modify" }
+        assertTrue(doNotModifyItem.value.contains("P4 Weighted Score (>= 60)"))
+        assertTrue(doNotModifyItem.value.contains("Awaiting Observer Rule (Manual Benchmark Lock)"))
+        assertFalse(doNotModifyItem.value.contains("Awaiting Observer Rule (n=0)"))
+
+        // 4. Section 8 Methodology remains intact
+        val methodology = callouts.first { it.title == "8. Methodology & Metric Definitions" }
+        assertEquals(9, methodology.items.size)
+
+        // 5. HTML uses full-width horizontal final summary stack, repeating table headers, break-after avoid, and compact footer
+        val html = htmlBuilder.buildHtml(doc, engineLabel = parser.resolveFastPathEngineLabel(baseJson))
+        assertTrue(html.contains("final-summary-section"))
+        assertTrue(html.contains("final-summary-stack"))
+        assertTrue(html.contains("final-summary-card"))
+        val summaryIdx = html.indexOf("final-summary-section")
+        val methodologyIdx = html.indexOf("8. Methodology &amp; Metric Definitions")
+        assertTrue(summaryIdx in 0 until methodologyIdx)
+        val summaryHtml = html.substring(summaryIdx, methodologyIdx)
+        assertFalse("Final summary must not use narrow multi-column grid", summaryHtml.contains("callout-grid-2col"))
+        assertFalse("Final summary must not use 3-column grid", summaryHtml.contains("callout-grid-3col"))
+
+        assertTrue(html.contains("display: table-header-group;"))
+        assertTrue(html.contains("break-after: avoid;"))
+        assertTrue(html.contains("overflow-wrap: break-word;"))
+        assertTrue(html.contains("overflow-wrap: anywhere;"))
+        assertTrue(html.contains("table-wide"))
+        assertTrue(html.contains("<footer class=\"doc-footer\">"))
     }
 
     private fun samplePerpRadarAnalyzerExactSnapshotJson(): String = """

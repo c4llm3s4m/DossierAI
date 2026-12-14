@@ -521,6 +521,7 @@ private fun InputControlPane(
             OutlinedTextField(
                 value = state.inputText,
                 onValueChange = onTextChange,
+                readOnly = state.isGenerating,
                 label = { Text("Raw Diagnostic Report, CSV, or Unstructured Text") },
                 placeholder = {
                     Text("Paste PERP RADAR ANALYZER Markdown, PerpRadarScanner CSV, or unstructured logs...")

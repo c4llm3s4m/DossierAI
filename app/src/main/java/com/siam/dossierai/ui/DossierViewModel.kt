@@ -20,8 +20,10 @@ import com.siam.dossierai.data.parser.SampleReports
 import com.siam.dossierai.data.pdf.ReportHtmlBuilder
 import com.siam.dossierai.data.pdf.WebViewPdfExporter
 import com.siam.dossierai.domain.model.ReportDocument
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -254,7 +256,7 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
 
     fun loadTextFromUri(uri: Uri) {
         inspectJob?.cancel()
-        ++inputVersion
+        val loadVersion = ++inputVersion
         viewModelScope.launch {
             try {
                 val content = withContext(Dispatchers.IO) {
@@ -263,9 +265,11 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                         ?.use { it.readText() }
                         ?: throw IllegalStateException("Unable to read selected file.")
                 }
+                if (loadVersion != inputVersion) return@launch
                 val metrics = withContext(Dispatchers.Default) {
                     CsvTelemetryAggregator.inspectInput(content)
                 }
+                if (loadVersion != inputVersion) return@launch
                 val isLarge = content.length > LARGE_INPUT_THRESHOLD_CHARS
                 val loadStatus = if (metrics.isRawCsv) {
                     "Loaded CSV telemetry (${metrics.detectedCsvRowCount} rows, ${metrics.charCount / 1024} KB)."
@@ -273,6 +277,7 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                     "Loaded ${metrics.charCount} characters from file."
                 }
                 _uiState.update {
+                    if (loadVersion != inputVersion) return@update it
                     it.copy(
                         inputText = content,
                         isLargeInput = isLarge,
@@ -288,6 +293,8 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 scheduleLivePreviewRefresh()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(errorMessage = "File load failed: ${t.message}")
@@ -440,41 +447,46 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val targetVersion = inputVersion
         generateJob = viewModelScope.launch {
-            val (deterministicMatch, isCsvInput) = withContext(Dispatchers.Default) {
-                deterministicParser.canParse(rawInput) to CsvTelemetryAggregator.isRawTelemetryCsv(rawInput)
-            }
-            val useFastPath = when (snapshot.parserMode) {
-                ParserMode.DETERMINISTIC_ONLY -> true
-                ParserMode.FORCE_EDGE_AI, ParserMode.LM_STUDIO -> false
-                ParserMode.AUTO -> deterministicMatch
-            }
+            var useFastPath = false
             val useLmStudio = snapshot.parserMode == ParserMode.LM_STUDIO
-
-            if (snapshot.parserMode == ParserMode.DETERMINISTIC_ONLY && !deterministicMatch) {
-                _uiState.update {
-                    it.copy(
-                        errorMessage = "Input does not match structured Markdown/KPI table or PerpRadar CSV syntax. Switch to Auto, Edge AI, or LM Studio."
-                    )
-                }
-                return@launch
-            }
-
-            val fallbackReason = if (!useFastPath && !useLmStudio && snapshot.parserMode == ParserMode.AUTO) {
-                "Auto fallback: unstructured or non-tabular input"
-            } else {
-                null
-            }
-            val initialEngineLabel = when {
-                useFastPath -> deterministicParser.resolveFastPathEngineLabel(rawInput)
-                useLmStudio -> "LM Studio · ${snapshot.lmStudioConfig.detectedModelId ?: "LAN Model"}"
-                else -> "Edge AI · ${snapshot.modelInfo?.displayName ?: "GGUF"}"
-            }
-
-            val runStartedMs = System.currentTimeMillis()
             var tickerJob: Job? = null
 
             try {
+                val (deterministicMatch, isCsvInput) = withContext(Dispatchers.Default) {
+                    deterministicParser.canParse(rawInput) to CsvTelemetryAggregator.isRawTelemetryCsv(rawInput)
+                }
+                useFastPath = when (snapshot.parserMode) {
+                    ParserMode.DETERMINISTIC_ONLY -> true
+                    ParserMode.FORCE_EDGE_AI, ParserMode.LM_STUDIO -> false
+                    ParserMode.AUTO -> deterministicMatch
+                }
+
+                if (snapshot.parserMode == ParserMode.DETERMINISTIC_ONLY && !deterministicMatch) {
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            pipelineStage = PipelineStage.IDLE,
+                            errorMessage = "Input does not match structured Markdown/KPI table, DiagnosticSnapshot JSON, or PerpRadar CSV syntax. Switch to Auto, Edge AI, or LM Studio."
+                        )
+                    }
+                    return@launch
+                }
+
+                val fallbackReason = if (!useFastPath && !useLmStudio && snapshot.parserMode == ParserMode.AUTO) {
+                    "Auto fallback: unstructured or non-tabular input"
+                } else {
+                    null
+                }
+                val initialEngineLabel = when {
+                    useFastPath -> deterministicParser.resolveFastPathEngineLabel(rawInput)
+                    useLmStudio -> "LM Studio · ${snapshot.lmStudioConfig.detectedModelId ?: "LAN Model"}"
+                    else -> "Edge AI · ${snapshot.modelInfo?.displayName ?: "GGUF"}"
+                }
+
+                val runStartedMs = System.currentTimeMillis()
+
                 // Suspend preview WebView only when native llama.cpp allocates local RAM
                 _uiState.update {
                     it.copy(
@@ -505,19 +517,17 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
 
-                if (!useFastPath) {
-                    tickerJob = launch {
-                        while (isActive) {
-                            delay(250L)
-                            val nowElapsed = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(0L)
-                            _uiState.update { state ->
-                                if (!state.isGenerating) return@update state
-                                state.copy(
-                                    telemetry = state.telemetry.copy(
-                                        elapsedMs = maxOf(state.telemetry.elapsedMs, nowElapsed)
-                                    )
+                tickerJob = launch {
+                    while (isActive) {
+                        delay(250L)
+                        val nowElapsed = (System.currentTimeMillis() - runStartedMs).coerceAtLeast(0L)
+                        _uiState.update { state ->
+                            if (!state.isGenerating) return@update state
+                            state.copy(
+                                telemetry = state.telemetry.copy(
+                                    elapsedMs = maxOf(state.telemetry.elapsedMs, nowElapsed)
                                 )
-                            }
+                            )
                         }
                     }
                 }
@@ -582,7 +592,7 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
-                tickerJob?.cancel()
+                tickerJob.cancel()
 
                 // Guarantee native llama.cpp weights are unloaded before any WebView inflation
                 if (!useFastPath && !useLmStudio) {
@@ -621,10 +631,10 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                         isGenerating = false,
                         isWebViewPreviewSuspended = false,
                         pipelineStage = PipelineStage.COMPLETED,
-                        previewHtml = html,
+                        previewHtml = if (targetVersion == inputVersion) html else it.previewHtml,
                         exportedPdf = exported,
                         telemetry = if (useFastPath) {
-                            it.telemetry
+                            EdgeAiTelemetryState()
                         } else {
                             it.telemetry.copy(
                                 activeStage = "COMPLETED",
@@ -636,12 +646,6 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             } catch (cancelled: EdgeAiCancelledException) {
-                tickerJob?.cancel()
-                if (!useFastPath && !useLmStudio) {
-                    withContext(Dispatchers.IO) {
-                        edgeLlmParser.unload()
-                    }
-                }
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
@@ -657,14 +661,20 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                         errorMessage = null
                     )
                 }
-            } catch (t: Throwable) {
-                tickerJob?.cancel()
-                if (!useFastPath && !useLmStudio) {
-                    withContext(Dispatchers.IO) {
-                        edgeLlmParser.unload()
-                    }
+            } catch (cancelled: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        isWebViewPreviewSuspended = false,
+                        pipelineStage = PipelineStage.IDLE,
+                        telemetry = if (useFastPath) EdgeAiTelemetryState() else it.telemetry.copy(progressFraction = null),
+                        statusMessage = "Generation cancelled."
+                    )
                 }
-                val errMsg = t.message ?: "Diagnostic PDF generation failed."
+                throw cancelled
+            } catch (t: Throwable) {
+                val errMsg = t.message?.takeIf { it.isNotBlank() }
+                    ?: "${t::class.simpleName ?: "Error"} during diagnostic PDF generation."
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
@@ -678,6 +688,27 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
                         ),
                         errorMessage = errMsg
                     )
+                }
+            } finally {
+                tickerJob?.cancel()
+                if (!useFastPath && !useLmStudio && _uiState.value.isWebViewPreviewSuspended) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        edgeLlmParser.unload()
+                    }
+                }
+                _uiState.update { state ->
+                    if (state.isGenerating ||
+                        state.isWebViewPreviewSuspended ||
+                        (state.pipelineStage != PipelineStage.IDLE && state.pipelineStage != PipelineStage.COMPLETED)
+                    ) {
+                        state.copy(
+                            isGenerating = false,
+                            isWebViewPreviewSuspended = false,
+                            pipelineStage = PipelineStage.IDLE
+                        )
+                    } else {
+                        state
+                    }
                 }
             }
         }
@@ -838,58 +869,91 @@ class DossierViewModel(application: Application) : AndroidViewModel(application)
         val scheduledVersion = inputVersion
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
-            delay(250L)
-            val text = _uiState.value.inputText
-            if (text.isBlank() || scheduledVersion != inputVersion) return@launch
-            val canParse = withContext(Dispatchers.Default) {
-                deterministicParser.canParse(text)
-            }
-            if (canParse && scheduledVersion == inputVersion) {
-                refreshDeterministicPreviewNow(text, scheduledVersion)
-            }
-        }
-    }
-
-    private fun refreshDeterministicPreviewNow(text: String, expectedVersion: Long) {
-        viewModelScope.launch {
             try {
-                val (doc, html, liveLabel) = withContext(Dispatchers.Default) {
-                    val label = if (deterministicParser.resolveFastPathEngineLabel(text).contains("Snapshot")) {
-                        deterministicParser.resolveFastPathEngineLabel(text)
-                    } else {
-                        "Deterministic Live Preview"
-                    }
-                    val parsed = deterministicParser.parse(text)
-                    Triple(
-                        parsed,
-                        htmlBuilder.buildHtml(
-                            document = parsed,
-                            engineLabel = label,
-                            fallbackReason = null
-                        ),
-                        label
-                    )
+                delay(250L)
+                val text = _uiState.value.inputText
+                if (text.isBlank() || scheduledVersion != inputVersion) return@launch
+                val canParse = withContext(Dispatchers.Default) {
+                    deterministicParser.canParse(text)
                 }
+                if (canParse && scheduledVersion == inputVersion) {
+                    runDeterministicPreview(text, scheduledVersion)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
                 _uiState.update {
-                    if (!it.isGenerating && expectedVersion == inputVersion) {
+                    if (scheduledVersion == inputVersion && !it.isGenerating) {
                         it.copy(
-                            parsedDocument = doc,
-                            previewHtml = html,
-                            activeEngineLabel = liveLabel,
-                            fallbackReason = null
+                            errorMessage = "Preview inspection failed: ${t.message ?: t::class.simpleName}"
                         )
                     } else {
                         it
                     }
                 }
-            } catch (_: Throwable) {
-                // Ignore incomplete edits during live typing
+            }
+        }
+    }
+
+    private fun refreshDeterministicPreviewNow(text: String, expectedVersion: Long) {
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            try {
+                runDeterministicPreview(text, expectedVersion)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    if (expectedVersion == inputVersion && !it.isGenerating) {
+                        it.copy(
+                            errorMessage = "Live preview failed: ${t.message ?: t::class.simpleName}"
+                        )
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runDeterministicPreview(text: String, expectedVersion: Long) {
+        val (doc, html, liveLabel) = withContext(Dispatchers.Default) {
+            val resolvedLabel = deterministicParser.resolveFastPathEngineLabel(text)
+            val label = if (resolvedLabel.contains("Snapshot")) {
+                resolvedLabel
+            } else {
+                "Deterministic Live Preview"
+            }
+            val parsed = deterministicParser.parse(text)
+            Triple(
+                parsed,
+                htmlBuilder.buildHtml(
+                    document = parsed,
+                    engineLabel = label,
+                    fallbackReason = null
+                ),
+                label
+            )
+        }
+        _uiState.update {
+            if (!it.isGenerating && expectedVersion == inputVersion) {
+                it.copy(
+                    parsedDocument = doc,
+                    previewHtml = html,
+                    activeEngineLabel = liveLabel,
+                    fallbackReason = null
+                )
+            } else {
+                it
             }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        previewJob?.cancel()
+        inspectJob?.cancel()
+        generateJob?.cancel()
         lmStudioParser.cancelGeneration()
         edgeLlmParser.unload()
     }

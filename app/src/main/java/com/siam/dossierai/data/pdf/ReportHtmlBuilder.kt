@@ -58,6 +58,8 @@ class ReportHtmlBuilder {
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
                   font-size: 9.5pt;
                   line-height: 1.45;
+                  orphans: 3;
+                  widows: 3;
                   -webkit-print-color-adjust: exact;
                   print-color-adjust: exact;
                 }
@@ -191,11 +193,13 @@ class ReportHtmlBuilder {
 
                 /* Sections */
                 .report-section {
-                  margin-bottom: 16px;
+                  margin-bottom: 14px;
                 }
-                h2, h3 {
+                h2, h3, .section-heading, .callout-title {
                   break-after: avoid;
                   page-break-after: avoid;
+                  break-inside: avoid;
+                  page-break-inside: avoid;
                 }
                 .section-heading {
                   font-size: 11pt;
@@ -204,8 +208,6 @@ class ReportHtmlBuilder {
                   margin: 0 0 8px 0;
                   padding-bottom: 4px;
                   border-bottom: 1px solid #cbd5e1;
-                  break-after: avoid;
-                  page-break-after: avoid;
                 }
 
                 /* Quantitative Tables */
@@ -215,24 +217,38 @@ class ReportHtmlBuilder {
                 table.report-table {
                   width: 100%;
                   border-collapse: collapse;
-                  font-size: 8.2pt;
+                  font-size: 8.1pt;
                   table-layout: auto;
+                }
+                table.report-table.table-wide {
+                  font-size: 7.0pt;
                 }
                 table.report-table thead {
                   display: table-header-group;
+                  break-inside: avoid;
+                  page-break-inside: avoid;
+                }
+                table.report-table tfoot {
+                  display: table-footer-group;
                 }
                 table.report-table th {
                   background: #f1f5f9;
                   color: #334155;
                   font-weight: 700;
-                  font-size: 7.3pt;
+                  font-size: 7.1pt;
                   text-transform: uppercase;
-                  letter-spacing: 0.04em;
+                  letter-spacing: 0.03em;
                   text-align: left;
-                  padding: 6px 7px;
+                  padding: 5.5px 6px;
                   border-top: 1px solid #cbd5e1;
                   border-bottom: 1.5px solid #94a3b8;
-                  white-space: nowrap;
+                  white-space: normal;
+                  overflow-wrap: break-word;
+                  line-height: 1.25;
+                }
+                table.report-table.table-wide th {
+                  font-size: 6.3pt;
+                  padding: 4px 3.5px;
                 }
                 table.report-table th.num,
                 table.report-table td.num {
@@ -240,15 +256,28 @@ class ReportHtmlBuilder {
                   font-variant-numeric: tabular-nums;
                   white-space: nowrap;
                 }
+                table.report-table th.num {
+                  white-space: normal;
+                }
                 table.report-table tr {
                   break-inside: avoid;
                   page-break-inside: avoid;
                 }
                 table.report-table td {
-                  padding: 6px 7px;
+                  padding: 5.5px 6px;
                   border-bottom: 1px solid #e2e8f0;
                   vertical-align: middle;
                   color: #1e293b;
+                  overflow-wrap: break-word;
+                  line-height: 1.32;
+                }
+                table.report-table.table-wide td {
+                  padding: 4px 3.5px;
+                }
+                table.report-table td:not(.num):not(.mono-logic) {
+                  white-space: normal;
+                  overflow-wrap: break-word;
+                  word-break: normal;
                 }
                 table.report-table tbody tr:nth-child(even) {
                   background: #fafbfc;
@@ -293,14 +322,18 @@ class ReportHtmlBuilder {
                 /* Status Badges */
                 .badge {
                   display: inline-block;
-                  padding: 1.5px 7px;
+                  padding: 1.5px 6.5px;
                   border-radius: 999px;
-                  font-size: 7pt;
+                  font-size: 6.8pt;
                   font-weight: 700;
-                  letter-spacing: 0.04em;
+                  letter-spacing: 0.03em;
                   text-transform: uppercase;
                   white-space: nowrap;
                   border: 1px solid transparent;
+                }
+                table.report-table.table-wide .badge {
+                  font-size: 5.9pt;
+                  padding: 1px 4px;
                 }
                 .badge-green,
                 .badge-healthy {
@@ -359,6 +392,10 @@ class ReportHtmlBuilder {
                   border-radius: 5px;
                   padding: 10px 12px;
                   margin-bottom: 12px;
+                  break-inside: auto;
+                  page-break-inside: auto;
+                }
+                .callout-box.callout-box-compact {
                   break-inside: avoid;
                   page-break-inside: avoid;
                 }
@@ -385,11 +422,24 @@ class ReportHtmlBuilder {
                 .callout-items-3col {
                   grid-template-columns: repeat(3, 1fr);
                 }
+                .final-summary-stack {
+                  display: flex;
+                  flex-direction: column;
+                  gap: 7px;
+                  width: 100%;
+                }
                 .callout-item {
                   background: #ffffff;
                   border: 1px solid #e2e8f0;
                   border-radius: 4px;
                   padding: 6px 8px;
+                  break-inside: avoid;
+                  page-break-inside: avoid;
+                  overflow-wrap: anywhere;
+                }
+                .callout-item.final-summary-card {
+                  width: 100%;
+                  padding: 7px 11px;
                 }
                 .callout-item.pos { border-left: 3px solid #16a34a; }
                 .callout-item.neg { border-left: 3px solid #dc2626; }
@@ -400,16 +450,25 @@ class ReportHtmlBuilder {
                   color: #475569;
                   margin-bottom: 2px;
                 }
+                .callout-item.final-summary-card .callout-item-label {
+                  font-size: 7.6pt;
+                  text-transform: uppercase;
+                  letter-spacing: 0.04em;
+                }
                 .callout-item-value {
                   font-size: 8.2pt;
                   color: #0f172a;
                   font-weight: 500;
                   font-variant-numeric: tabular-nums;
+                  overflow-wrap: anywhere;
+                  line-height: 1.4;
                 }
                 .callout-item-detail {
                   font-size: 7.5pt;
                   color: #64748b;
-                  margin-top: 2px;
+                  margin-top: 3px;
+                  font-style: italic;
+                  overflow-wrap: anywhere;
                 }
 
                 /* Code Logic Section */
@@ -452,13 +511,15 @@ class ReportHtmlBuilder {
                   padding: 5px 8px;
                 }
                 .doc-footer {
-                  margin-top: 18px;
-                  padding-top: 8px;
+                  margin-top: 12px;
+                  padding-top: 6px;
                   border-top: 1px solid #e2e8f0;
                   font-size: 7.2pt;
                   color: #94a3b8;
                   display: flex;
                   justify-content: space-between;
+                  break-inside: avoid;
+                  page-break-inside: avoid;
                 }
               </style>
             </head>
@@ -535,7 +596,8 @@ class ReportHtmlBuilder {
     private fun appendTableSection(sb: StringBuilder, section: DataTableSection) {
         sb.append("""<section class="report-section">""")
         sb.append("""<h2 class="section-heading">${escapeHtml(section.heading)}</h2>""")
-        sb.append("""<div class="table-wrap"><table class="report-table"><thead><tr>""")
+        val tableClass = if (section.columns.size >= 9) "report-table table-wide" else "report-table"
+        sb.append("""<div class="table-wrap"><table class="$tableClass"><thead><tr>""")
 
         for (col in section.columns) {
             val thClass = if (col.alignRight || col.semanticType.isNumeric()) " class=\"num\"" else ""
@@ -622,7 +684,45 @@ class ReportHtmlBuilder {
     }
 
     private fun appendCalloutSection(sb: StringBuilder, section: CalloutSection) {
-        sb.append("""<section class="callout-box">""")
+        val isFinalSummary = section.title?.let { title ->
+            title.contains("Final Research Decision", ignoreCase = true) ||
+                title.contains("Final Research Summary", ignoreCase = true)
+        } == true
+
+        if (isFinalSummary) {
+            sb.append("""<section class="report-section final-summary-section">""")
+            val summaryTitle = section.title
+            if (summaryTitle.isNotBlank()) {
+                sb.append("""<h2 class="section-heading">${escapeHtml(summaryTitle)}</h2>""")
+            }
+            sb.append("""<div class="final-summary-stack">""")
+            for (item in section.items) {
+                val sentimentClass = when (item.sentiment) {
+                    Sentiment.POSITIVE -> "pos"
+                    Sentiment.NEGATIVE -> "neg"
+                    Sentiment.NEUTRAL -> "neu"
+                }
+                val renderedLabel = formatCalloutLabelWithBadges(item.label)
+                val renderedValue = formatTextWithInlineBadges(item.value, isLowSampleRow = false)
+                val renderedDetail = item.detail?.takeIf { it.isNotBlank() }?.let {
+                    formatTextWithInlineBadges(it, isLowSampleRow = false)
+                }
+                sb.append(
+                    """
+                    <div class="callout-item final-summary-card $sentimentClass">
+                      <div class="callout-item-label">$renderedLabel</div>
+                      <div class="callout-item-value">$renderedValue</div>
+                      ${if (renderedDetail != null) """<div class="callout-item-detail">$renderedDetail</div>""" else ""}
+                    </div>
+                    """.trimIndent()
+                )
+            }
+            sb.append("</div></section>")
+            return
+        }
+
+        val boxClass = if (section.items.size <= 3) "callout-box callout-box-compact" else "callout-box"
+        sb.append("""<section class="$boxClass">""")
         if (!section.title.isNullOrBlank()) {
             sb.append("""<h3 class="callout-title">${escapeHtml(section.title)}</h3>""")
         }
@@ -639,12 +739,16 @@ class ReportHtmlBuilder {
                 Sentiment.NEUTRAL -> "neu"
             }
             val renderedLabel = formatCalloutLabelWithBadges(item.label)
+            val renderedValue = formatTextWithInlineBadges(item.value, isLowSampleRow = false)
+            val renderedDetail = item.detail?.takeIf { it.isNotBlank() }?.let {
+                formatTextWithInlineBadges(it, isLowSampleRow = false)
+            }
             sb.append(
                 """
                 <div class="callout-item $sentimentClass">
                   <div class="callout-item-label">$renderedLabel</div>
-                  <div class="callout-item-value">${escapeHtml(item.value)}</div>
-                  ${if (!item.detail.isNullOrBlank()) """<div class="callout-item-detail">${escapeHtml(item.detail)}</div>""" else ""}
+                  <div class="callout-item-value">$renderedValue</div>
+                  ${if (renderedDetail != null) """<div class="callout-item-detail">$renderedDetail</div>""" else ""}
                 </div>
                 """.trimIndent()
             )
@@ -653,17 +757,7 @@ class ReportHtmlBuilder {
     }
 
     private fun formatCalloutLabelWithBadges(label: String): String {
-        val trimmed = label.trim()
-        if (trimmed.startsWith("[")) {
-            val closeIdx = trimmed.indexOf(']')
-            if (closeIdx > 1) {
-                val tag = trimmed.substring(0, closeIdx + 1)
-                val rest = trimmed.substring(closeIdx + 1).trimStart()
-                val badgeHtml = renderStatusBadge(tag, isLowSampleRow = false)
-                return if (rest.isNotEmpty()) "$badgeHtml ${escapeHtml(rest)}" else badgeHtml
-            }
-        }
-        return escapeHtml(label)
+        return formatTextWithInlineBadges(label, isLowSampleRow = false)
     }
 
     private fun appendCodeLogicSection(sb: StringBuilder, section: CodeLogicSection) {

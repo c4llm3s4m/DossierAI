@@ -56,17 +56,18 @@ class DeterministicReportParser {
         var seenTopTitle = false
 
         while (index < lines.size) {
+            val iterationStartIndex = index
             val line = lines[index]
             val trimmed = line.trim()
 
-            if (trimmed.isEmpty()) {
+            if (trimmed.isEmpty() || isHorizontalRule(trimmed) || isTableSeparatorLine(trimmed)) {
                 index++
                 continue
             }
 
-            // H1 Title
+            // H1 Title (only first top-level H1 becomes document title + optional subtitle)
             if (trimmed.startsWith("# ") && !seenTopTitle) {
-                title = trimmed.removePrefix("# ").trim()
+                title = stripInlineMarkdown(trimmed.removePrefix("# ").trim())
                 seenTopTitle = true
                 index++
                 // Optional subtitle immediately following H1
@@ -75,21 +76,25 @@ class DeterministicReportParser {
                 }
                 if (index < lines.size) {
                     val next = lines[index].trim()
-                    if (!next.startsWith("#") &&
-                        !isPipeTableLine(next) &&
-                        !isKpiHeaderLine(next) &&
-                        !isCodeFence(next)
+                    if (!isMarkdownHeading(next) &&
+                        !isPipeTableStartAt(lines, index) &&
+                        (!isKpiHeaderLine(next) || isDocumentMetadataSubtitle(next)) &&
+                        !isCodeFence(next) &&
+                        !isHorizontalRule(next)
                     ) {
-                        subtitle = next.trim('*', '_', '`', ' ')
+                        subtitle = stripInlineMarkdown(next).trim('*', '_', ' ')
                         index++
                     }
                 }
                 continue
             }
 
-            // H2 / H3 Section Header
-            if (trimmed.startsWith("## ") || trimmed.startsWith("### ")) {
-                currentHeading = trimmed.removePrefix("### ").removePrefix("## ").trim()
+            // Any Markdown Section / Sub-section Heading (#, ##, ###, ####, etc.)
+            if (isMarkdownHeading(trimmed)) {
+                val headingText = stripInlineMarkdown(trimmed.trimStart('#').trimEnd('#').trim())
+                if (headingText.isNotEmpty()) {
+                    currentHeading = headingText
+                }
                 index++
                 continue
             }
@@ -99,23 +104,52 @@ class DeterministicReportParser {
                 val parsedKpis = parseKpiLine(trimmed)
                 if (parsedKpis.isNotEmpty() && kpis.size < 9) {
                     kpis.addAll(parsedKpis)
-                    index++
-                    continue
+                } else if (parsedKpis.isNotEmpty()) {
+                    val overflowItems = parsedKpis.map {
+                        CalloutItem(label = it.label, value = it.value, sentiment = it.sentiment)
+                    }
+                    appendOrMergeCalloutSection(
+                        sections = sections,
+                        title = currentHeading,
+                        items = overflowItems
+                    )
                 }
+                index++
+                continue
             }
 
-            // Pipe-delimited Markdown Table
-            if (isPipeTableLine(trimmed) && index + 1 < lines.size && isTableSeparatorLine(lines[index + 1])) {
+            // Pipe-delimited Markdown Table (supports wrapped continuation lines within a row)
+            if (isPipeTableStartAt(lines, index)) {
                 val headerCells = splitPipeRow(trimmed)
                 index += 2 // skip header + separator
 
                 val rawRows = mutableListOf<List<String>>()
-                while (index < lines.size && isPipeTableLine(lines[index].trim())) {
+                while (index < lines.size) {
                     val rowLine = lines[index].trim()
-                    if (!isTableSeparatorLine(rowLine)) {
-                        rawRows.add(splitPipeRow(rowLine))
+                    if (!isPipeTableLine(rowLine)) break
+                    if (isTableSeparatorLine(rowLine)) {
+                        index++
+                        continue
                     }
+                    val rowBuffer = StringBuilder(rowLine)
                     index++
+                    while (!rowBuffer.toString().trimEnd().endsWith("|") &&
+                        splitPipeRow(rowBuffer.toString()).size < headerCells.size &&
+                        index < lines.size
+                    ) {
+                        val cont = lines[index].trim()
+                        if (cont.isEmpty() ||
+                            isMarkdownHeading(cont) ||
+                            isPipeTableLine(cont) ||
+                            isTableSeparatorLine(cont) ||
+                            isCodeFence(cont)
+                        ) {
+                            break
+                        }
+                        rowBuffer.append(' ').append(cont)
+                        index++
+                    }
+                    rawRows.add(splitPipeRow(rowBuffer.toString()))
                 }
 
                 // Optional footnote and sub-table scoring/invalidation callouts immediately under table
@@ -151,7 +185,7 @@ class DeterministicReportParser {
                             break
                         }
                     } else if (lookahead.startsWith("* ") || lookahead.startsWith("_Note:") || lookahead.startsWith("Note:")) {
-                        footnote = lookahead.trimStart('*', '_', ' ')
+                        footnote = stripInlineMarkdown(lookahead.trimStart('*', '_', ' ').trimEnd('_'))
                         index++
                     } else {
                         break
@@ -178,9 +212,14 @@ class DeterministicReportParser {
                     )
                 }
                 if (metricCallouts.isNotEmpty()) {
+                    val metricTitle = if (activeCalloutHeader != null && !isTierHeaderTitle(activeCalloutHeader)) {
+                        activeCalloutHeader
+                    } else {
+                        resolveCalloutTitle(currentHeading, metricCallouts)
+                    }
                     appendOrMergeCalloutSection(
                         sections = sections,
-                        title = resolveCalloutTitle(currentHeading, metricCallouts),
+                        title = metricTitle,
                         items = metricCallouts
                     )
                 }
@@ -276,9 +315,14 @@ class DeterministicReportParser {
                     sections.add(CalloutSection(title = "Weighted Score Tiers", items = tierItems))
                 }
                 if (metricItems.isNotEmpty()) {
+                    val metricTitle = if (activeCalloutHeader != null && !isTierHeaderTitle(activeCalloutHeader)) {
+                        activeCalloutHeader
+                    } else {
+                        resolveCalloutTitle(currentHeading, metricItems)
+                    }
                     appendOrMergeCalloutSection(
                         sections = sections,
-                        title = resolveCalloutTitle(currentHeading, metricItems),
+                        title = metricTitle,
                         items = metricItems
                     )
                 }
@@ -295,7 +339,7 @@ class DeterministicReportParser {
                 !isKpiHeaderLine(trimmed) &&
                 isImmediatelyFollowedByPipeTable(lines, index)
             ) {
-                currentHeading = cleanCalloutPrefix(trimmed).removeSuffix(":").trim()
+                currentHeading = stripInlineMarkdown(cleanCalloutPrefix(trimmed).removeSuffix(":").trim())
                 index++
                 continue
             }
@@ -305,44 +349,60 @@ class DeterministicReportParser {
             while (index < lines.size) {
                 val candidate = lines[index].trim()
                 if (candidate.isEmpty() ||
-                    candidate.startsWith("#") ||
-                    isPipeTableLine(candidate) ||
+                    isHorizontalRule(candidate) ||
+                    isTableSeparatorLine(candidate) ||
+                    isMarkdownHeading(candidate) ||
+                    isPipeTableStartAt(lines, index) ||
                     isCodeFence(candidate) ||
                     isBooleanRuleLine(candidate) ||
                     isSubTableCalloutLine(candidate) ||
                     isCalloutHeaderOnlyLine(candidate) ||
-                    isKpiHeaderLine(candidate)
+                    (isKpiHeaderLine(candidate) && !isSubTableCalloutLine(candidate))
                 ) {
                     break
                 }
-                proseLines.add(candidate.removePrefix("- ").removePrefix("* ").trim())
+                val cleanedCandidate = if (isPipeTableLine(candidate)) {
+                    stripStrayPipeFormatting(candidate)
+                } else {
+                    candidate
+                        .removePrefix("- ")
+                        .removePrefix("* ")
+                        .removePrefix("• ")
+                        .trim()
+                }
+                if (cleanedCandidate.isNotEmpty()) {
+                    proseLines.add(cleanedCandidate)
+                }
                 index++
             }
-            if (proseLines.isNotEmpty()) {
-                val items = proseLines.mapIndexed { idx, text ->
-                    val colonPos = text.indexOf(':')
-                    if (colonPos in 2..36) {
-                        val lbl = text.substring(0, colonPos).trim('*', '`', ' ')
-                        val valText = sanitizeCalloutValue(text.substring(colonPos + 1).trim())
-                        CalloutItem(
-                            label = lbl,
-                            value = valText,
-                            sentiment = inferSentiment(lbl, valText)
-                        )
-                    } else {
-                        val valText = sanitizeCalloutValue(text)
-                        CalloutItem(
-                            label = if (proseLines.size == 1) "Diagnostic Summary" else "Observation ${idx + 1}",
-                            value = valText,
-                            sentiment = inferSentiment(currentHeading, valText)
-                        )
-                    }
+            if (proseLines.isNotEmpty() && !isEmptyPlaceholderBlock(proseLines)) {
+                val headerPrefix = if (proseLines.size > 1 && proseLines.first().endsWith(":")) {
+                    stripInlineMarkdown(proseLines.first().removeSuffix(":").trim())
+                } else {
+                    null
                 }
-                appendOrMergeCalloutSection(
-                    sections = sections,
-                    title = resolveCalloutTitle(currentHeading, items),
-                    items = items
-                )
+                val effectiveLines = if (headerPrefix != null) proseLines.drop(1) else proseLines
+                val items = effectiveLines.mapIndexedNotNull { idx, text ->
+                    parseProseCalloutItem(
+                        rawText = text,
+                        index = idx,
+                        totalLines = effectiveLines.size,
+                        currentHeading = headerPrefix ?: currentHeading
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    val sectionTitle = headerPrefix ?: resolveCalloutTitle(currentHeading, items)
+                    appendOrMergeCalloutSection(
+                        sections = sections,
+                        title = sectionTitle,
+                        items = items
+                    )
+                }
+            }
+
+            // Safety invariant: guarantee forward progress on every outer loop iteration
+            if (index <= iterationStartIndex) {
+                index = iterationStartIndex + 1
             }
         }
 
@@ -354,9 +414,20 @@ class DeterministicReportParser {
         )
     }
 
+    private fun isMarkdownHeading(line: String): Boolean {
+        return MARKDOWN_HEADING_REGEX.matches(line.trim())
+    }
+
+    private fun isPipeTableStartAt(lines: List<String>, index: Int): Boolean {
+        val line = lines.getOrNull(index)?.trim() ?: return false
+        return isPipeTableLine(line) &&
+            index + 1 < lines.size &&
+            isTableSeparatorLine(lines[index + 1])
+    }
+
     private fun hasPipeDelimitedTable(lines: List<String>): Boolean {
         for (i in 0 until lines.size - 1) {
-            if (isPipeTableLine(lines[i].trim()) && isTableSeparatorLine(lines[i + 1].trim())) {
+            if (isPipeTableStartAt(lines, i)) {
                 return true
             }
         }
@@ -374,9 +445,120 @@ class DeterministicReportParser {
         return stripped.isEmpty() && trimmed.contains("---")
     }
 
+    private fun isHorizontalRule(line: String): Boolean {
+        return HORIZONTAL_RULE_REGEX.matches(line.trim())
+    }
+
+    private fun stripStrayPipeFormatting(line: String): String {
+        val parts = line.trim()
+            .removePrefix("|")
+            .removeSuffix("|")
+            .split("|")
+            .map { stripInlineMarkdown(it.trim()) }
+            .filter { it.isNotEmpty() && !it.all { ch -> ch == '-' || ch == ':' } }
+        return parts.joinToString(" • ")
+    }
+
+    private fun isEmptyPlaceholderBlock(proseLines: List<String>): Boolean {
+        return proseLines.all { line ->
+            val clean = stripInlineMarkdown(line).trim('_', '.', ' ')
+            clean.equals("None", ignoreCase = true) || clean.equals("N/A", ignoreCase = true)
+        }
+    }
+
     private fun splitPipeRow(line: String): List<String> {
         val trimmed = line.trim().removePrefix("|").removeSuffix("|")
-        return trimmed.split("|").map { it.trim() }
+        return trimmed.split("|").map { cell ->
+            stripInlineMarkdown(cell.trim())
+        }
+    }
+
+    private fun parseProseCalloutItem(
+        rawText: String,
+        index: Int,
+        totalLines: Int,
+        currentHeading: String
+    ): CalloutItem? {
+        val boldMatch = BOLD_LABEL_PREFIX_REGEX.matchEntire(rawText.trim())
+        if (boldMatch != null) {
+            val rawLabel = boldMatch.groupValues[1].trim()
+            val rest = boldMatch.groupValues[2].trim()
+            if (rawLabel.endsWith(":") || rest.startsWith(":")) {
+                val lbl = stripInlineMarkdown(rawLabel.removeSuffix(":").trim())
+                val valText = sanitizeCalloutValue(rest.removePrefix(":").trim())
+                if (lbl.isNotEmpty() && valText.isNotEmpty()) {
+                    return CalloutItem(
+                        label = lbl,
+                        value = valText,
+                        sentiment = inferSentiment(lbl, valText)
+                    )
+                }
+                if (lbl.isNotEmpty() && valText.isEmpty()) {
+                    return null
+                }
+            }
+        }
+
+        val colonPos = findTopLevelColon(rawText)
+        if (colonPos in 2..96) {
+            val prefix = rawText.substring(0, colonPos)
+            if (!prefix.replace("<->", "").contains("->")) {
+                val lbl = stripInlineMarkdown(prefix).trim('*', ' ')
+                val valText = sanitizeCalloutValue(rawText.substring(colonPos + 1).trim())
+                if (lbl.isNotEmpty() && valText.isNotEmpty()) {
+                    return CalloutItem(
+                        label = lbl,
+                        value = valText,
+                        sentiment = inferSentiment(lbl, valText)
+                    )
+                }
+                if (lbl.isNotEmpty() && valText.isEmpty()) {
+                    return null
+                }
+            }
+        }
+
+        val cleanedProse = rawText.trim().let {
+            if (it.startsWith("_") && it.endsWith("_") && it.length > 2) {
+                it.substring(1, it.length - 1).trim()
+            } else {
+                it
+            }
+        }
+        val valText = sanitizeCalloutValue(cleanedProse)
+        if (valText.isEmpty()) return null
+        return CalloutItem(
+            label = if (totalLines == 1) "Diagnostic Summary" else "Observation ${index + 1}",
+            value = valText,
+            sentiment = inferSentiment(currentHeading, valText)
+        )
+    }
+
+    private fun findTopLevelColon(text: String): Int {
+        var parenDepth = 0
+        var bracketDepth = 0
+        for (i in text.indices) {
+            when (text[i]) {
+                '(' -> parenDepth++
+                ')' -> if (parenDepth > 0) parenDepth--
+                '[' -> bracketDepth++
+                ']' -> if (bracketDepth > 0) bracketDepth--
+                ':' -> if (parenDepth == 0 && bracketDepth == 0) return i
+            }
+        }
+        return -1
+    }
+
+    private fun isDocumentMetadataSubtitle(line: String): Boolean {
+        val parts = line.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return false
+        val metadataPrefixes = listOf(
+            "source:", "calculator:", "generated:", "schema:", "export:", "timestamp:", "date:", "version:"
+        )
+        return parts.all { part ->
+            val lower = part.lowercase()
+            metadataPrefixes.any { lower.startsWith(it) }
+        }
     }
 
     private fun isKpiHeaderLine(line: String): Boolean {
@@ -410,6 +592,12 @@ class DeterministicReportParser {
 
     private fun resolveCalloutTitle(currentHeading: String, items: List<CalloutItem>): String {
         val upperHeading = currentHeading.uppercase()
+        val hasParityAudit = items.any { item ->
+            item.label.uppercase().contains("PARITY AUDIT")
+        }
+        if (hasParityAudit) {
+            return "Rule Parity Audit"
+        }
         val hasExecutionOrInvalidation = items.any { item ->
             val u = item.label.uppercase()
             u.contains("INVALIDATION") || u.contains("CONTRADICTION") || u.contains("DCA TRANCHE")
@@ -481,11 +669,12 @@ class DeterministicReportParser {
             upper == "SCORE TIERS" ||
             upper == "INVALIDATION CONTRADICTION SCORE" ||
             upper == "INVALIDATION CONTRADICTION STREAK" ||
-            upper == "DCA TRANCHES"
+            upper == "DCA TRANCHES" ||
+            upper.startsWith("RULE OVERLAP ALERT")
     }
 
     private fun extractCalloutHeaderOnlyTitle(line: String): String {
-        return cleanCalloutPrefix(line).removeSuffix(":").trim()
+        return stripInlineMarkdown(cleanCalloutPrefix(line).removeSuffix(":").trim())
     }
 
     private fun isTierHeaderTitle(title: String?): Boolean {
@@ -554,7 +743,7 @@ class DeterministicReportParser {
         val rawParts = body.split("|").map { it.trim() }.filter { it.isNotEmpty() }
         val filteredParts = mutableListOf<String>()
         for (rawPart in rawParts) {
-            val cleanedPart = rawPart.replace("**", "").trim()
+            val cleanedPart = stripInlineMarkdown(rawPart)
             if (isBenchmarkCandidatesToken(cleanedPart)) {
                 trailingHeading = "Benchmark Candidates"
                 continue
@@ -569,9 +758,9 @@ class DeterministicReportParser {
         }
 
         val items = filteredParts.mapIndexedNotNull { idx, cleanPart ->
-            val innerColon = cleanPart.indexOf(':')
-            val candidate = if (innerColon in 2..42) {
-                val lbl = cleanPart.substring(0, innerColon).trim()
+            val innerColon = findTopLevelColon(cleanPart)
+            val candidate = if (innerColon in 2..96 && !cleanPart.substring(0, innerColon).replace("<->", "").contains("->")) {
+                val lbl = stripInlineMarkdown(cleanPart.substring(0, innerColon).trim())
                 val valText = sanitizeCalloutValue(cleanPart.substring(innerColon + 1).trim())
                 val fullLabel = if (prefixTitle != null && !isTierPrefix && idx == 0 && !lbl.startsWith(prefixTitle)) {
                     "$prefixTitle · $lbl"
@@ -607,23 +796,48 @@ class DeterministicReportParser {
             .equals("Benchmark Candidates", ignoreCase = true)
     }
 
-    private fun sanitizeCalloutValue(raw: String): String {
+    private fun stripInlineMarkdown(raw: String): String {
         return raw
+            .replace(BACKTICK_TAG_REGEX, "[$1]")
+            .replace(INLINE_CODE_REGEX, "$1")
+            .replace(BOLD_INLINE_REGEX, "$1")
+            .replace("**", "")
+            .trim()
+    }
+
+    private fun sanitizeCalloutValue(raw: String): String {
+        return stripInlineMarkdown(raw)
             .replace(ZERO_SAMPLE_WIN_REGEX, "n=0, -- ")
             .replace(ZERO_SAMPLE_AVG_REGEX, "avg --")
             .replace(ZERO_SAMPLE_MAE_REGEX, "avgMAE --")
+            .trim()
     }
 
     private fun isCodeFence(line: String): Boolean = line.trim().startsWith("```")
 
     private fun isBooleanRuleLine(line: String): Boolean {
-        val clean = line.trim().removePrefix("- ").removePrefix("* ").trim()
-        if (isPipeTableLine(clean)) return false
-        if (clean.contains(" & ") || clean.contains("&&")) return true
-        if (!clean.contains("->")) return false
-        val hasLogicCondition = clean.uppercase().startsWith("RULE") ||
-            BOOLEAN_COMPARISON_REGEX.containsMatchIn(clean)
-        return hasLogicCondition
+        val clean = line.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ").trim()
+        if (isPipeTableLine(clean) ||
+            clean.startsWith("**") ||
+            clean.startsWith("#") ||
+            clean.startsWith("[") ||
+            clean.startsWith("`#")
+        ) {
+            return false
+        }
+        val withoutDoubleArrow = clean.replace("<->", "")
+        val arrowIdx = withoutDoubleArrow.indexOf("->")
+        if (arrowIdx <= 0) return false
+        val lhs = withoutDoubleArrow.substring(0, arrowIdx).trim()
+        val rhs = withoutDoubleArrow.substring(arrowIdx + 2).trim()
+        if (lhs.isEmpty() || rhs.isEmpty()) return false
+        // Exclude metric/status transitions such as WATCH->WATCH, Gross->Net, +0.78%->-0.70%
+        if (rhs.startsWith("+") || rhs.startsWith("-") || rhs.first().isDigit()) return false
+        val hasExplicitRulePrefix = clean.uppercase().startsWith("RULE") &&
+            (lhs.contains(":") || lhs.contains("|"))
+        val hasBooleanCombinator = lhs.contains(" & ") || lhs.contains("&&") ||
+            BOOLEAN_COMPARISON_REGEX.containsMatchIn(lhs)
+        return hasExplicitRulePrefix || hasBooleanCombinator
     }
 
     private fun parseLogicLine(line: String, index: Int): LogicEntry {
@@ -831,6 +1045,12 @@ class DeterministicReportParser {
             "entity", "finding", "evidence", "risk", "next action", "flags"
         )
         val MONOSPACE_LOGIC_HEADERS = setOf("logic", "condition", "conditions", "expression", "predicate")
+        val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}(?:\s+.*)?$""")
+        val HORIZONTAL_RULE_REGEX = Regex("""^(?:[-*_]\s*){3,}$""")
+        val BOLD_LABEL_PREFIX_REGEX = Regex("""^\*\*([^*]+?)\*\*\s*(.*)$""")
+        val BOLD_INLINE_REGEX = Regex("""\*\*([^*]+?)\*\*""")
+        val INLINE_CODE_REGEX = Regex("""`([^`]+)`""")
+        val BACKTICK_TAG_REGEX = Regex("""`\[([A-Z0-9_]+)]`""")
         val N_WITH_EFF_REGEX = Regex("""^(\d+)\s*\(\s*\d+\s*\)$""")
         val BOOLEAN_COMPARISON_REGEX = Regex("""[A-Za-z0-9_]+\s*(?:==|!=|>=|<=|=|>|<)\s*[A-Za-z0-9_.-]+""")
         val TRAILING_BENCHMARK_HEADING_REGEX = Regex("""(?i)(?:^|[\s\u00A0]+)#*[\s\u00A0]*\bBenchmark Candidates\b[\s\u00A0]*:?[\s\u00A0]*$""")

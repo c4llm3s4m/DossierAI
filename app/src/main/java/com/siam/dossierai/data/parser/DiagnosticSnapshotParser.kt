@@ -809,83 +809,16 @@ object DiagnosticSnapshotParser {
                 )
             }
 
-            val decisionItems = buildList {
-                if (dec.activeExperimentsWithData.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Active Experiments (N > 0)",
-                            value = dec.activeExperimentsWithData.joinToString(" • "),
-                            sentiment = Sentiment.NEUTRAL
-                        )
-                    )
-                }
-                if (dec.awaitingObservations.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Configured / Awaiting Data (N = 0)",
-                            value = dec.awaitingObservations.joinToString(" • "),
-                            sentiment = Sentiment.NEUTRAL
-                        )
-                    )
-                }
-                if (dec.confirmedStrengths.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Confirmed Strengths",
-                            value = dec.confirmedStrengths.joinToString(" • "),
-                            sentiment = Sentiment.POSITIVE
-                        )
-                    )
-                }
-                if (dec.confirmedWeaknesses.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Confirmed Weaknesses",
-                            value = dec.confirmedWeaknesses.joinToString(" • "),
-                            sentiment = Sentiment.NEGATIVE
-                        )
-                    )
-                }
-                if (dec.uncertainLowSample.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Uncertain / Low Sample",
-                            value = dec.uncertainLowSample.joinToString(" • "),
-                            sentiment = Sentiment.NEUTRAL
-                        )
-                    )
-                }
-                if (dec.activeExperiments.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Active Experiments",
-                            value = dec.activeExperiments.joinToString(" • "),
-                            sentiment = Sentiment.NEUTRAL
-                        )
-                    )
-                }
-                if (dec.candidateExperiments.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Candidate Experiments",
-                            value = dec.candidateExperiments.joinToString(" • "),
-                            sentiment = Sentiment.POSITIVE
-                        )
-                    )
-                }
-                if (dec.doNotModify.isNotEmpty()) {
-                    add(
-                        CalloutItem(
-                            label = "Do Not Modify",
-                            value = dec.doNotModify.joinToString(" • "),
-                            sentiment = Sentiment.NEUTRAL
-                        )
-                    )
-                }
-            }
+            val decisionItems = buildFinalResearchDecisionSummaryItems(
+                snapshot = snapshot,
+                health = health,
+                healthBadge = healthBadge,
+                healthSentiment = healthSentiment,
+                dec = dec
+            )
             if (decisionItems.isNotEmpty()) {
                 sections += CalloutSection(
-                    title = "7B. Final Research Decisions",
+                    title = "7C. Final Research Decision Summary",
                     items = decisionItems
                 )
             }
@@ -1268,9 +1201,9 @@ object DiagnosticSnapshotParser {
                         else -> Sentiment.NEUTRAL
                     }
                     CalloutItem(
-                        label = "$tag ${f.dimension}: ${f.slice}".trim(),
+                        label = "$tag ${sanitizeSnapshotText(f.dimension)}: ${sanitizeSnapshotText(f.slice)}".trim(),
                         value = "n=${f.sampleN} (effN=$effN), base=${formatSignedPercent(f.baselineMeanPct, 2)}, cand=${formatSignedPercent(f.candidateMeanPct, 2)}$oosPart, P(>0)=${formatProbability(f.probMeanGtZero)}",
-                        detail = f.warnings.joinToString("; ").takeIf { it.isNotBlank() },
+                        detail = f.warnings.joinToString("; ") { sanitizeSnapshotText(it) }.takeIf { it.isNotBlank() },
                         sentiment = findingSentiment
                     )
                 }
@@ -1285,12 +1218,278 @@ object DiagnosticSnapshotParser {
                 else -> Sentiment.NEUTRAL
             }
             CalloutItem(
-                label = "$tag ${f.title}".trim(),
-                value = f.summary,
-                detail = f.recommendation.takeIf { it.isNotBlank() },
+                label = "$tag ${sanitizeSnapshotText(f.title)}".trim(),
+                value = sanitizeSnapshotText(f.summary),
+                detail = f.recommendation.takeIf { it.isNotBlank() }?.let { sanitizeSnapshotText(it) },
                 sentiment = findingSentiment
             )
         }
+    }
+
+    private data class RuleLookupInfo(
+        val displayName: String,
+        val side: String,
+        val n: Int,
+        val isDisabled: Boolean
+    )
+
+    private fun buildFinalResearchDecisionSummaryItems(
+        snapshot: DiagnosticSnapshotDto,
+        health: SystemHealthDto,
+        healthBadge: String,
+        healthSentiment: Sentiment,
+        dec: ResearchDecisionsDto
+    ): List<CalloutItem> {
+        val ruleByKey = linkedMapOf<String, RuleLookupInfo>()
+        for (rule in snapshot.ruleDiagnostics) {
+            val displayName = sanitizeSnapshotText(rule.ruleName.ifBlank { rule.ruleId })
+            if (displayName.isBlank()) continue
+            val n = rule.confidence?.n ?: rule.n
+            val isDisabled = !rule.enabled ||
+                rule.operationalState.equals("DISABLED", ignoreCase = true) ||
+                rule.status.equals("DISABLED", ignoreCase = true)
+            val info = RuleLookupInfo(
+                displayName = displayName,
+                side = rule.side.trim().uppercase(Locale.US),
+                n = n,
+                isDisabled = isDisabled
+            )
+            ruleByKey[normalizeEntityKey(displayName)] = info
+            if (rule.ruleId.isNotBlank()) {
+                ruleByKey[normalizeEntityKey(rule.ruleId)] = info
+            }
+        }
+
+        // Consolidate Configured / Awaiting Data (N=0) into a single authoritative list
+        val awaitingByKey = linkedMapOf<String, String>()
+        for (rawEntry in dec.awaitingObservations) {
+            val cleaned = sanitizeSnapshotText(rawEntry)
+            if (cleaned.isBlank()) continue
+            val key = normalizeEntityKey(cleaned)
+            if (key.isBlank() || awaitingByKey.containsKey(key)) continue
+            val lookup = ruleByKey[key]
+            val baseName = lookup?.displayName ?: stripTrailingStatParens(cleaned)
+            val side = lookup?.side?.takeIf { it.isNotBlank() } ?: extractSideFromEntry(cleaned)
+            awaitingByKey[key] = if (!side.isNullOrBlank()) {
+                "$baseName ($side, N=0)"
+            } else {
+                "$baseName (N=0)"
+            }
+        }
+        for (rule in snapshot.ruleDiagnostics) {
+            val n = rule.confidence?.n ?: rule.n
+            val isDisabled = !rule.enabled ||
+                rule.operationalState.equals("DISABLED", ignoreCase = true) ||
+                rule.status.equals("DISABLED", ignoreCase = true)
+            if (n <= 0 && !isDisabled) {
+                val baseName = sanitizeSnapshotText(rule.ruleName.ifBlank { rule.ruleId })
+                if (baseName.isBlank()) continue
+                val key = normalizeEntityKey(baseName)
+                if (!awaitingByKey.containsKey(key)) {
+                    val side = rule.side.trim().uppercase(Locale.US)
+                    awaitingByKey[key] = if (side.isNotBlank()) {
+                        "$baseName ($side, N=0)"
+                    } else {
+                        "$baseName (N=0)"
+                    }
+                }
+            }
+        }
+        val awaitingKeys = awaitingByKey.keys
+
+        // System Status (concise executive summary)
+        val reasonsSummary = health.statusReasons
+            .map { sanitizeSnapshotText(it) }
+            .filter { it.isNotBlank() }
+            .take(3)
+            .joinToString("; ")
+        val fleetPart = "${health.activeRuleCount} active (${health.healthyRuleCount} healthy, ${health.bleedingRuleCount} bleeding, ${health.disabledRuleCount} disabled)"
+        val systemStatusValue = if (reasonsSummary.isNotEmpty()) {
+            "$healthBadge • $fleetPart — $reasonsSummary"
+        } else {
+            "$healthBadge • $fleetPart"
+        }
+
+        val strengths = deduplicateSummaryItems(dec.confirmedStrengths)
+        val weaknesses = deduplicateSummaryItems(dec.confirmedWeaknesses)
+        val candidates = deduplicateSummaryItems(dec.candidateExperiments)
+
+        // Active Experiments (N > 0 only; never duplicate N=0 awaiting rules)
+        val activeSeenKeys = linkedSetOf<String>()
+        val activeItems = buildList {
+            for (raw in dec.activeExperimentsWithData + dec.activeExperiments) {
+                val cleaned = sanitizeSnapshotText(raw)
+                if (cleaned.isBlank()) continue
+                val key = normalizeEntityKey(cleaned)
+                if (key.isBlank() || key in awaitingKeys || !activeSeenKeys.add(key)) continue
+                val lookup = ruleByKey[key]
+                if (lookup != null && lookup.n <= 0) continue
+                add(cleaned)
+            }
+        }
+
+        // Do Not Modify (exclude awaiting-data duplicates unless they carry an independent protection reason)
+        val doNotModifySeenKeys = linkedSetOf<String>()
+        val doNotModifyItems = buildList {
+            for (raw in dec.doNotModify) {
+                val cleaned = sanitizeSnapshotText(raw)
+                if (cleaned.isBlank()) continue
+                val lower = cleaned.lowercase(Locale.US)
+                if (lower.startsWith("all awaiting-data rules")) continue
+                val key = normalizeEntityKey(cleaned)
+                if (key.isBlank() || !doNotModifySeenKeys.add(key)) continue
+                if (key in awaitingKeys && !hasIndependentProtectionReason(cleaned)) {
+                    continue
+                }
+                add(cleaned)
+            }
+        }
+
+        return buildList {
+            add(
+                CalloutItem(
+                    label = "System Status",
+                    value = systemStatusValue,
+                    sentiment = healthSentiment
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Confirmed Strengths",
+                    value = if (strengths.isNotEmpty()) strengths.joinToString(" • ") else "None confirmed yet.",
+                    sentiment = if (strengths.isNotEmpty()) Sentiment.POSITIVE else Sentiment.NEUTRAL
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Confirmed Weaknesses",
+                    value = if (weaknesses.isNotEmpty()) weaknesses.joinToString(" • ") else "None flagged.",
+                    sentiment = if (weaknesses.isNotEmpty()) Sentiment.NEGATIVE else Sentiment.NEUTRAL
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Candidate Experiments",
+                    value = if (candidates.isNotEmpty()) candidates.joinToString(" • ") else "None ready for advancement.",
+                    sentiment = if (candidates.isNotEmpty()) Sentiment.POSITIVE else Sentiment.NEUTRAL
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Active Experiments",
+                    value = if (activeItems.isNotEmpty()) activeItems.joinToString(" • ") else "None active with resolved signals.",
+                    sentiment = Sentiment.NEUTRAL
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Configured / Awaiting Data",
+                    value = if (awaitingByKey.isNotEmpty()) {
+                        awaitingByKey.values.joinToString(" • ")
+                    } else {
+                        "None — all active rules have resolved observations."
+                    },
+                    detail = if (awaitingByKey.isNotEmpty()) {
+                        "All awaiting-data rules are protected from retuning until minimum evidence requirements are met."
+                    } else {
+                        null
+                    },
+                    sentiment = Sentiment.NEUTRAL
+                )
+            )
+            add(
+                CalloutItem(
+                    label = "Do Not Modify",
+                    value = if (doNotModifyItems.isNotEmpty()) {
+                        doNotModifyItems.joinToString(" • ")
+                    } else {
+                        "None beyond protected awaiting-data rules above."
+                    },
+                    sentiment = Sentiment.NEUTRAL
+                )
+            )
+        }
+    }
+
+    private fun deduplicateSummaryItems(items: List<String>): List<String> {
+        val seen = linkedSetOf<String>()
+        val result = mutableListOf<String>()
+        for (item in items) {
+            val cleaned = sanitizeSnapshotText(item)
+            if (cleaned.isBlank()) continue
+            val key = normalizeEntityKey(cleaned)
+            if (seen.add(key)) {
+                result += cleaned
+            }
+        }
+        return result
+    }
+
+    private fun normalizeEntityKey(raw: String): String {
+        val base = stripTrailingStatParens(raw)
+            .substringBefore(" — ")
+            .substringBefore(" - ")
+            .substringBefore(":")
+            .trim()
+        return base.lowercase(Locale.US).replace(MULTI_SPACE_REGEX, " ")
+    }
+
+    private fun stripTrailingStatParens(raw: String): String {
+        var current = raw.trim()
+        while (current.endsWith(")")) {
+            val openIdx = current.lastIndexOf('(')
+            if (openIdx <= 0) break
+            val inner = current.substring(openIdx + 1, current.length - 1).trim().lowercase(Locale.US)
+            if (inner.startsWith("n=") || inner.startsWith("n =") ||
+                inner.startsWith("effn") || inner == "short" || inner == "long" ||
+                inner.contains("awaiting") || inner.contains("no data") ||
+                inner.contains("insufficient") || inner.startsWith("short,") ||
+                inner.startsWith("long,")
+            ) {
+                current = current.substring(0, openIdx).trim()
+            } else {
+                break
+            }
+        }
+        return current
+    }
+
+    private fun extractSideFromEntry(raw: String): String? {
+        val upper = raw.uppercase(Locale.US)
+        return when {
+            Regex("""\bSHORT\b""").containsMatchIn(upper) -> "SHORT"
+            Regex("""\bLONG\b""").containsMatchIn(upper) -> "LONG"
+            else -> null
+        }
+    }
+
+    private fun hasIndependentProtectionReason(entry: String): Boolean {
+        val afterBase = entry
+            .replace(TRAILING_AWAITING_PARENS_REGEX, "")
+            .trim()
+        val reasonPart = when {
+            afterBase.contains(":") -> afterBase.substringAfter(":").trim()
+            afterBase.contains(" — ") -> afterBase.substringAfter(" — ").trim()
+            afterBase.contains(" - ") -> afterBase.substringAfter(" - ").trim()
+            afterBase.contains("(") && afterBase.endsWith(")") ->
+                afterBase.substringAfterLast("(").removeSuffix(")").trim()
+            else -> ""
+        }
+        if (reasonPart.isBlank()) return false
+        val normalizedReason = reasonPart
+            .lowercase(Locale.US)
+            .replace(AWAITING_REASON_BOILERPLATE_REGEX, "")
+            .trim(' ', ',', ';', '-', '(', ')')
+        return normalizedReason.isNotBlank()
+    }
+
+    private fun sanitizeSnapshotText(raw: String): String {
+        return raw
+            .replace(SNAPSHOT_BACKTICK_TAG_REGEX, "[$1]")
+            .replace(SNAPSHOT_INLINE_CODE_REGEX, "$1")
+            .replace(SNAPSHOT_BOLD_REGEX, "$1")
+            .replace("**", "")
+            .trim()
     }
 
     private fun buildRegimeBreakdownTable(
@@ -1433,6 +1632,12 @@ object DiagnosticSnapshotParser {
     }
 
     private val LEADING_INT_REGEX = Regex("""^\d+""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val TRAILING_AWAITING_PARENS_REGEX = Regex("""\s*\((?:short|long|n\s*=\s*0|short,\s*n\s*=\s*0|long,\s*n\s*=\s*0)\)\s*$""", RegexOption.IGNORE_CASE)
+    private val AWAITING_REASON_BOILERPLATE_REGEX = Regex("""\b(?:n\s*=\s*0|awaiting\s+data|awaiting\s+observations?|no\s+data|insufficient\s+sample|low\s+sample|not\s+evaluable|protected\s+until\s+minimum\s+evidence|short|long)\b""")
+    private val SNAPSHOT_BACKTICK_TAG_REGEX = Regex("""`\[([A-Z0-9_]+)]`""")
+    private val SNAPSHOT_INLINE_CODE_REGEX = Regex("""`([^`]+)`""")
+    private val SNAPSHOT_BOLD_REGEX = Regex("""\*\*([^*]+?)\*\*""")
 
     private val METHODOLOGY_ITEMS = listOf(
         CalloutItem(
