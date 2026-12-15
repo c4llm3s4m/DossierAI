@@ -48,3 +48,4 @@
 -keep class com.siam.dossierai.data.parser.MachineFindingDto { *; }
 -keep class com.siam.dossierai.data.parser.ResearchDecisionRowDto { *; }
 -keep class com.siam.dossierai.data.parser.ResearchDecisionsDto { *; }
+-keep class com.siam.dossierai.research.interchange.** { *; }
