@@ -56,13 +56,13 @@ fun EvidenceViewer(
 ) {
     val e = state.presentation
     val agg = e.aggregateResults
+    val isNonEvaluated = e.aggregateResultsStatus == AggregateResultsStatus.NON_EVALUATED_ABSENT
     val isNegativeOutcome = e.scientificDecisionStatus == ExperimentDecisionStatus.FALSIFIED ||
         e.scientificDecisionStatus == ExperimentDecisionStatus.REJECTED ||
         e.scientificDecisionStatus == ExperimentDecisionStatus.EXECUTION_FAILED ||
         e.scientificDecisionStatus == ExperimentDecisionStatus.INVALID ||
         e.governanceStatus == GovernanceStatus.NOT_CONFIRMED ||
-        e.governanceStatus == GovernanceStatus.GOVERNANCE_BLOCKED ||
-        e.aggregateResultsStatus == AggregateResultsStatus.NON_EVALUATED_ABSENT
+        e.governanceStatus == GovernanceStatus.GOVERNANCE_BLOCKED
     val isInconclusiveOutcome = !isNegativeOutcome && (
         e.scientificDecisionStatus == ExperimentDecisionStatus.INCONCLUSIVE ||
             e.governanceStatus == GovernanceStatus.INCONCLUSIVE
@@ -76,7 +76,7 @@ fun EvidenceViewer(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Prominent Negative / Inconclusive / Non-Evaluated Callout at top of viewport
-        if (isNegativeOutcome || isInconclusiveOutcome) {
+        if (isNonEvaluated || isNegativeOutcome || isInconclusiveOutcome) {
             item(key = "outcome_prominence_callout") {
                 OutcomeProminenceBanner(
                     isNegative = isNegativeOutcome,
@@ -550,19 +550,36 @@ private fun OutcomeProminenceBanner(
     scientificSummary: String,
     absenceReason: String?
 ) {
-    val bgColor = if (isNegative) Color(0xFFFEF2F2) else Color(0xFFFFF7ED)
-    val borderColor = if (isNegative) Color(0xFFEF4444) else Color(0xFFF59E0B)
-    val titleColor = if (isNegative) Color(0xFF991B1B) else Color(0xFF92400E)
-    val bodyColor = if (isNegative) Color(0xFF7F1D1D) else Color(0xFF78350F)
+    val isUnavailable = aggregateStatus == AggregateResultsStatus.NON_EVALUATED_ABSENT
+    val bgColor = when {
+        isUnavailable -> Color(0xFFF1F5F9)
+        isNegative -> Color(0xFFFEF2F2)
+        else -> Color(0xFFFFF7ED)
+    }
+    val borderColor = when {
+        isUnavailable -> Color(0xFF64748B)
+        isNegative -> Color(0xFFEF4444)
+        else -> Color(0xFFF59E0B)
+    }
+    val titleColor = when {
+        isUnavailable -> Color(0xFF1E293B)
+        isNegative -> Color(0xFF991B1B)
+        else -> Color(0xFF92400E)
+    }
+    val bodyColor = when {
+        isUnavailable -> Color(0xFF334155)
+        isNegative -> Color(0xFF7F1D1D)
+        else -> Color(0xFF78350F)
+    }
     val headline = when {
-        aggregateStatus == AggregateResultsStatus.NON_EVALUATED_ABSENT ->
-            "NON-EVALUATED / NEGATIVE OUTCOME"
+        isUnavailable ->
+            "NOT EVALUATED — SCIENTIFIC RESULT UNAVAILABLE"
         isNegative ->
             "NEGATIVE / UNCONFIRMED OUTCOME"
         else ->
             "INCONCLUSIVE OUTCOME — NOT CONFIRMED"
     }
-    val detail = if (aggregateStatus == AggregateResultsStatus.NON_EVALUATED_ABSENT && !absenceReason.isNullOrBlank()) {
+    val detail = if (isUnavailable && !absenceReason.isNullOrBlank()) {
         absenceReason
     } else {
         scientificSummary
@@ -586,7 +603,7 @@ private fun OutcomeProminenceBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = if (isNegative) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
+                    imageVector = if (!isUnavailable && isNegative) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber,
                     contentDescription = null,
                     tint = titleColor,
                     modifier = Modifier.size(18.dp)

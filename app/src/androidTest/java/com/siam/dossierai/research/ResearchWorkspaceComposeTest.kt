@@ -23,11 +23,15 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.siam.dossierai.research.interchange.AggregateResultsStatus
+import com.siam.dossierai.research.interchange.ExperimentDecisionStatus
+import com.siam.dossierai.research.interchange.GovernanceStatus
 import com.siam.dossierai.research.interchange.ResearchInterchangeConstants
 import com.siam.dossierai.research.interchange.ResearchInterchangeImportResult
 import com.siam.dossierai.research.interchange.ResearchInterchangeIssue
 import com.siam.dossierai.research.interchange.ResearchInterchangeSeverity
 import com.siam.dossierai.research.interchange.ResearchInterchangeValidator
+import com.siam.dossierai.research.interchange.SafeAggregateResultsProjection
 import com.siam.dossierai.ui.DossierAppRoot
 import com.siam.dossierai.ui.DossierViewModel
 import com.siam.dossierai.ui.PipelineStage
@@ -532,14 +536,72 @@ class ResearchWorkspaceComposeTest {
         composeRule.onNodeWithTag("evidence_governance_status").assert(hasText("INCONCLUSIVE", substring = true)).assertIsDisplayed()
         assertWithinNarrowWidth("evidence_outcome_callout", 320f)
 
-        // Non-evaluated absent outcome: prominent callout + Not evaluated visible above the fold at 320dp
+        // Non-evaluated absent outcome: prominent unavailable callout + Not evaluated visible above the fold at 320dp
         awaitImport(researchVm, "evidence_non_evaluated_absent.json", readFixture("evidence_non_evaluated_absent.json"))
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("evidence_outcome_callout").assertIsDisplayed()
-        composeRule.onNodeWithText("NON-EVALUATED / NEGATIVE OUTCOME").assertIsDisplayed()
+        composeRule.onNodeWithText("NOT EVALUATED — SCIENTIFIC RESULT UNAVAILABLE").assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("NEGATIVE", substring = true, ignoreCase = true)
+                .fetchSemanticsNodes().size
+        )
         composeRule.onNodeWithTag("evidence_evaluation_status").assert(hasText("Not evaluated", substring = true)).assertIsDisplayed()
         composeRule.onNodeWithTag("evidence_scientific_status").assert(hasText("INVALID", substring = true)).assertIsDisplayed()
         composeRule.onNodeWithTag("evidence_governance_status").assert(hasText("GOVERNANCE_BLOCKED", substring = true)).assertIsDisplayed()
+    }
+
+    @Test
+    fun nonEvaluatedAbsent_doesNotProduceNegativeOutcomeLabel() {
+        val validator = ResearchInterchangeValidator()
+        val imported = validator.import(readFixture("evidence_non_evaluated_absent.json"))
+            as ResearchInterchangeImportResult.EvidenceImported
+        val absenceReason = "Walk-forward evaluator was skipped pending dataset completeness check."
+        val presentation = imported.result.presentation.copy(
+            scientificDecisionStatus = ExperimentDecisionStatus.INCONCLUSIVE,
+            scientificSummary = "Evaluation did not run; no scientific conclusion drawn.",
+            governanceStatus = GovernanceStatus.EXPLORATORY,
+            governanceSummary = "Exploratory status preserved while awaiting evaluation.",
+            aggregateResultsStatus = AggregateResultsStatus.NON_EVALUATED_ABSENT,
+            absenceReason = absenceReason,
+            aggregateResults = SafeAggregateResultsProjection(
+                status = AggregateResultsStatus.NON_EVALUATED_ABSENT,
+                absenceReason = absenceReason
+            ),
+            foldResults = emptyList()
+        )
+
+        composeRule.setContent {
+            DossierAITheme {
+                EvidenceViewer(
+                    state = ResearchWorkspaceUiState.EvidenceLoaded(
+                        presentation = presentation,
+                        warnings = emptyList(),
+                        compatibilityVerified = true,
+                        scientificValidationStatus = imported.result.scientificValidationStatus,
+                        sourceLabel = "non_eval_absent_regression.json"
+                    )
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("evidence_outcome_callout").assertIsDisplayed()
+        composeRule.onNodeWithText("NOT EVALUATED — SCIENTIFIC RESULT UNAVAILABLE").assertIsDisplayed()
+        composeRule.onNode(
+            hasText(absenceReason) and hasAnyAncestor(hasTestTag("evidence_outcome_callout"))
+        ).assertIsDisplayed()
+        assertEquals(
+            0,
+            composeRule.onAllNodesWithText("NEGATIVE", substring = true, ignoreCase = true)
+                .fetchSemanticsNodes().size
+        )
+        composeRule.onNodeWithTag("evidence_evaluation_status").assert(hasText("Not evaluated", substring = true)).assertIsDisplayed()
+        composeRule.onNodeWithTag("evidence_scientific_status").assert(hasText("INCONCLUSIVE", substring = true)).assertIsDisplayed()
+        composeRule.onNodeWithTag("evidence_governance_status").assert(hasText("EXPLORATORY", substring = true)).assertIsDisplayed()
+        composeRule.onNodeWithTag("evidence_viewer_list").performScrollToKey("section_b_evaluation")
+        composeRule.onNode(
+            hasText(absenceReason) and hasAnyAncestor(hasTestTag("evidence_absence_reason"))
+        ).assertIsDisplayed()
     }
 
     @Test
