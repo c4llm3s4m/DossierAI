@@ -36,6 +36,7 @@ import com.siam.dossierai.ui.DossierAppRoot
 import com.siam.dossierai.ui.DossierViewModel
 import com.siam.dossierai.ui.PipelineStage
 import com.siam.dossierai.ui.research.EvidenceViewer
+import com.siam.dossierai.ui.research.ProposalPreview
 import com.siam.dossierai.ui.research.ResearchRejectedView
 import com.siam.dossierai.ui.research.ResearchWorkspaceScreen
 import com.siam.dossierai.ui.research.ResearchWorkspaceUiState
@@ -100,6 +101,8 @@ class ResearchWorkspaceComposeTest {
             hasText("1") and hasAnyAncestor(hasTestTag("proposal_mutation_count")),
             useUnmergedTree = true
         ).assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithText("rule.condition.crowd.min", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithText("70.0", substring = true).fetchSemanticsNodes().size)
 
         composeRule.onNodeWithTag("proposal_preview_list")
             .performScrollToKey("proposal_integrity")
@@ -731,5 +734,133 @@ class ResearchWorkspaceComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("evidence_outcome_callout").assertIsDisplayed()
         composeRule.onRoot().assertIsDisplayed()
+    }
+
+    @Test
+    fun evidenceViewer_rendersAggregateMetricsAndPreservesFoldOrderingWithNegativeFold() {
+        val validator = ResearchInterchangeValidator()
+        val imported = validator.import(readFixture("evidence_evaluated.json"))
+            as ResearchInterchangeImportResult.EvidenceImported
+        val base = imported.result.presentation
+        val fold0 = base.foldResults[0]
+        val negativeFold1 = base.foldResults[1].copy(
+            foldIndex = 1,
+            candidateSummary = base.foldResults[1].candidateSummary.copy(
+                meanReturnPct = -3.75,
+                winRatePct = 35.00,
+                hasSufficientSampleForFold = false
+            )
+        )
+        val withNegativeFold = base.copy(foldResults = listOf(fold0, negativeFold1))
+
+        composeRule.setContent {
+            DossierAITheme {
+                EvidenceViewer(
+                    state = ResearchWorkspaceUiState.EvidenceLoaded(
+                        presentation = withNegativeFold,
+                        warnings = imported.result.warnings,
+                        compatibilityVerified = true,
+                        scientificValidationStatus = imported.result.scientificValidationStatus,
+                        sourceLabel = "aggregate_and_fold_order_check.json"
+                    )
+                )
+            }
+        }
+
+        val list = composeRule.onNodeWithTag("evidence_viewer_list")
+        list.performScrollToKey("section_e_comparison")
+        // Verify exact formatted aggregate candidate metrics from evidence_evaluated.json (89.47%, +2.28%, 38)
+        composeRule.onNodeWithText("89.47%").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("+2.28%").fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeRule.onAllNodesWithText("38").fetchSemanticsNodes().isNotEmpty())
+
+        // Verify fold 0 and fold 1 both render in canonical order and negative fold (-3.75%) is not hidden
+        list.performScrollToKey("fold_0")
+        composeRule.onNodeWithTag("evidence_fold_0").assertIsDisplayed()
+        composeRule.onNodeWithText("Fold 0").assertIsDisplayed()
+
+        list.performScrollToKey("fold_1")
+        composeRule.onNodeWithTag("evidence_fold_1").assertIsDisplayed()
+        composeRule.onNodeWithText("Fold 1").assertIsDisplayed()
+        composeRule.onNodeWithText("-3.75%").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Insufficient").fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun rapidImports_discardStaleCompletionInComposeUi() {
+        val vm = ResearchWorkspaceViewModel()
+        val evidenceRaw = readFixture("evidence_evaluated.json").toByteArray(StandardCharsets.UTF_8)
+        val proposalRaw = readFixture("proposal_valid.json").toByteArray(StandardCharsets.UTF_8)
+
+        composeRule.setContent {
+            DossierAITheme {
+                ResearchWorkspaceScreen(viewModel = vm)
+            }
+        }
+
+        val slowStarted = CountDownLatch(1)
+        val allowSlowFinish = CountDownLatch(1)
+        val jobA = vm.importFromStream("slow_evidence.json") {
+            slowStarted.countDown()
+            allowSlowFinish.await(3, TimeUnit.SECONDS)
+            ByteArrayInputStream(evidenceRaw)
+        }
+        assertTrue(slowStarted.await(2, TimeUnit.SECONDS))
+
+        // Rapidly supersede with newer import B
+        val jobB = vm.importFromStream("fast_proposal.json") {
+            ByteArrayInputStream(proposalRaw)
+        }
+        runBlocking { jobB.join() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("proposal_badge_not_executed").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("evidence_viewer_list").fetchSemanticsNodes().size)
+
+        // Release stale slow import A; UI must keep newer proposal import B
+        allowSlowFinish.countDown()
+        runBlocking { jobA.join() }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("proposal_badge_not_executed").assertIsDisplayed()
+        composeRule.onNodeWithText("Source file: fast_proposal.json").assertIsDisplayed()
+        assertEquals(0, composeRule.onAllNodesWithTag("evidence_viewer_list").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun narrowPhone_proposalPreview_longIdentifiersWrapWithoutClipping() {
+        val validator = ResearchInterchangeValidator()
+        val imported = validator.import(readFixture("proposal_valid.json"))
+            as ResearchInterchangeImportResult.ProposalImported
+        val longExpId = "exp_perpradar_proposal_narrow_width_stress_identifier_2026_alpha_beta_gamma_001"
+        val longFamId = "fam_perpradar_proposal_narrow_width_stress_family_identifier_2026_delta_epsilon_999"
+        val stressed = imported.result.presentation.copy(
+            experimentId = longExpId,
+            experimentFamilyId = longFamId
+        )
+
+        composeRule.setContent {
+            DossierAITheme {
+                DeviceConfigurationOverride(
+                    DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 640.dp))
+                ) {
+                    ProposalPreview(
+                        state = ResearchWorkspaceUiState.ProposalLoaded(
+                            presentation = stressed,
+                            warnings = imported.result.warnings,
+                            compatibilityVerified = true,
+                            scientificValidationStatus = imported.result.scientificValidationStatus,
+                            executable = false,
+                            sourceLabel = "long_proposal_identifiers_320dp.json"
+                        )
+                    )
+                }
+            }
+        }
+
+        val list = composeRule.onNodeWithTag("proposal_preview_list")
+        list.performScrollToKey("proposal_identity")
+        assertTextWithinNarrowWidth(longExpId, 320f)
+        assertTextWithinNarrowWidth(longFamId, 320f)
     }
 }
