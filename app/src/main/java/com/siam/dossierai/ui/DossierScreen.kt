@@ -94,6 +94,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -118,7 +119,8 @@ private enum class PortraitTab(val label: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DossierScreen(
-    viewModel: DossierViewModel = viewModel()
+    viewModel: DossierViewModel = viewModel(),
+    contentWindowInsets: WindowInsets = WindowInsets.safeDrawing
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -165,7 +167,7 @@ fun DossierScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = contentWindowInsets,
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
                 TopAppBar(
@@ -266,7 +268,11 @@ fun DossierScreen(
                     .padding(innerPadding)
             ) {
                 if (isLandscapeTwoPane) {
-                    Row(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("diagnostic_landscape_two_pane")
+                    ) {
                         InputControlPane(
                             state = state,
                             onTextChange = viewModel::onInputTextChanged,
@@ -300,6 +306,7 @@ fun DossierScreen(
                             modifier = Modifier
                                 .weight(0.56f)
                                 .fillMaxHeight()
+                                .testTag("diagnostic_preview_pane")
                         )
                     }
                 } else {
@@ -337,7 +344,9 @@ fun DossierScreen(
                                 onSaveDownloadsClick = viewModel::savePdfToDownloads,
                                 onSharePdfClick = onSharePdfClick,
                                 onOpenPdfClick = onOpenPdfClick,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("diagnostic_preview_pane")
                             )
                         }
                     }
@@ -410,6 +419,7 @@ private fun PortraitTabSegmentedSwitcher(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onTabSelected(tab) }
+                        .testTag("portrait_tab_${tab.name}")
                 ) {
                     Text(
                         text = tab.label,
@@ -533,7 +543,7 @@ private fun InputControlPane(
                 ),
                 minLines = if (expandEditorToFillHeight) 5 else 9,
                 maxLines = if (expandEditorToFillHeight) Int.MAX_VALUE else 14,
-                modifier = editorModifier
+                modifier = editorModifier.testTag("diagnostic_input_field")
             )
         }
 

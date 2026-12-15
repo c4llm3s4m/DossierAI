@@ -4,7 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import com.siam.dossierai.ui.DossierScreen
+import com.siam.dossierai.ui.DossierAppRoot
 import com.siam.dossierai.ui.theme.DossierAITheme
 
 class MainActivity : ComponentActivity() {
@@ -13,7 +13,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             DossierAITheme {
-                DossierScreen()
+                DossierAppRoot()
             }
         }
     }
