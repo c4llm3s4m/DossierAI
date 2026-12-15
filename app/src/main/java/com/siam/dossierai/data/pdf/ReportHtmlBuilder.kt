@@ -423,9 +423,7 @@ class ReportHtmlBuilder {
                   grid-template-columns: repeat(3, 1fr);
                 }
                 .final-summary-stack {
-                  display: flex;
-                  flex-direction: column;
-                  gap: 7px;
+                  display: block;
                   width: 100%;
                 }
                 .callout-item {
@@ -438,8 +436,15 @@ class ReportHtmlBuilder {
                   overflow-wrap: anywhere;
                 }
                 .callout-item.final-summary-card {
+                  display: block;
                   width: 100%;
-                  padding: 7px 11px;
+                  margin-bottom: 7px;
+                  padding: 8px 11px;
+                  overflow-wrap: break-word;
+                  word-break: normal;
+                }
+                .callout-item.final-summary-card:last-child {
+                  margin-bottom: 0;
                 }
                 .callout-item.pos { border-left: 3px solid #16a34a; }
                 .callout-item.neg { border-left: 3px solid #dc2626; }
@@ -454,6 +459,8 @@ class ReportHtmlBuilder {
                   font-size: 7.6pt;
                   text-transform: uppercase;
                   letter-spacing: 0.04em;
+                  overflow-wrap: break-word;
+                  word-break: normal;
                 }
                 .callout-item-value {
                   font-size: 8.2pt;
@@ -463,12 +470,20 @@ class ReportHtmlBuilder {
                   overflow-wrap: anywhere;
                   line-height: 1.4;
                 }
+                .callout-item.final-summary-card .callout-item-value {
+                  overflow-wrap: break-word;
+                  word-break: normal;
+                }
                 .callout-item-detail {
                   font-size: 7.5pt;
                   color: #64748b;
                   margin-top: 3px;
                   font-style: italic;
                   overflow-wrap: anywhere;
+                }
+                .callout-item.final-summary-card .callout-item-detail {
+                  overflow-wrap: break-word;
+                  word-break: normal;
                 }
 
                 /* Code Logic Section */

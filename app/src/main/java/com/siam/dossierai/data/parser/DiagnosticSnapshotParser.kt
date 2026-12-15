@@ -1261,20 +1261,47 @@ object DiagnosticSnapshotParser {
         }
 
         // Consolidate Configured / Awaiting Data (N=0) into a single authoritative list
+        val rowZeroSampleKeys = linkedSetOf<String>()
+        for (row in dec.rows) {
+            val rowN = extractLeadingInt(row.sampleText)
+            val rowState = row.state.trim().uppercase(Locale.US)
+            if (rowN == 0 || rowState == "NO_DATA" || rowState == "AWAITING_OBSERVATIONS" || rowState == "NOT_EVALUABLE") {
+                val cleanedEntity = sanitizeSnapshotText(row.entity)
+                val rowKey = normalizeEntityKey(cleanedEntity)
+                if (rowKey.isNotBlank()) {
+                    rowZeroSampleKeys += rowKey
+                }
+            }
+        }
+
         val awaitingByKey = linkedMapOf<String, String>()
-        for (rawEntry in dec.awaitingObservations) {
+        fun registerAwaitingEntry(rawEntry: String, allowDisabled: Boolean = false) {
             val cleaned = sanitizeSnapshotText(rawEntry)
-            if (cleaned.isBlank()) continue
+            if (cleaned.isBlank()) return
+            if (cleaned.lowercase(Locale.US).startsWith("all awaiting-data rules")) return
             val key = normalizeEntityKey(cleaned)
-            if (key.isBlank() || awaitingByKey.containsKey(key)) continue
+            if (key.isBlank()) return
             val lookup = ruleByKey[key]
-            val baseName = lookup?.displayName ?: stripTrailingStatParens(cleaned)
+            if (!allowDisabled && lookup?.isDisabled == true && !hasExplicitAwaitingTag(cleaned)) return
+            if (awaitingByKey.containsKey(key)) return
+            val baseName = lookup?.displayName ?: stripTrailingStatParens(
+                cleaned
+                    .substringBefore(" — ")
+                    .substringBefore(" - ")
+                    .substringBefore(":")
+                    .trim()
+            )
+            if (baseName.isBlank()) return
             val side = lookup?.side?.takeIf { it.isNotBlank() } ?: extractSideFromEntry(cleaned)
             awaitingByKey[key] = if (!side.isNullOrBlank()) {
                 "$baseName ($side, N=0)"
             } else {
                 "$baseName (N=0)"
             }
+        }
+
+        for (rawEntry in dec.awaitingObservations) {
+            registerAwaitingEntry(rawEntry, allowDisabled = true)
         }
         for (rule in snapshot.ruleDiagnostics) {
             val n = rule.confidence?.n ?: rule.n
@@ -1295,7 +1322,38 @@ object DiagnosticSnapshotParser {
                 }
             }
         }
+        for (row in dec.rows) {
+            val rowN = extractLeadingInt(row.sampleText)
+            val rowState = row.state.trim().uppercase(Locale.US)
+            if (rowN == 0 || rowState == "NO_DATA" || rowState == "AWAITING_OBSERVATIONS" || rowState == "NOT_EVALUABLE") {
+                registerAwaitingEntry(row.entity)
+            }
+        }
+        val otherDecisionEntries = dec.confirmedStrengths +
+            dec.confirmedWeaknesses +
+            dec.uncertainLowSample +
+            dec.candidateExperiments +
+            dec.activeExperimentsWithData +
+            dec.activeExperiments +
+            dec.doNotModify
+        for (raw in otherDecisionEntries) {
+            val cleaned = sanitizeSnapshotText(raw)
+            if (cleaned.isBlank()) continue
+            val key = normalizeEntityKey(cleaned)
+            val lookup = ruleByKey[key]
+            val isZeroFromLookup = lookup != null && lookup.n <= 0 && !lookup.isDisabled
+            if (hasAwaitingOrZeroSampleMarker(cleaned) || isZeroFromLookup || key in rowZeroSampleKeys) {
+                registerAwaitingEntry(cleaned)
+            }
+        }
         val awaitingKeys = awaitingByKey.keys
+
+        fun isAwaitingOrZeroSampleItem(cleaned: String, key: String): Boolean {
+            if (key in awaitingKeys || key in rowZeroSampleKeys) return true
+            val lookup = ruleByKey[key]
+            if (lookup != null && lookup.n <= 0) return true
+            return hasAwaitingOrZeroSampleMarker(cleaned)
+        }
 
         // System Status (concise executive summary)
         val reasonsSummary = health.statusReasons
@@ -1310,25 +1368,17 @@ object DiagnosticSnapshotParser {
             "$healthBadge • $fleetPart"
         }
 
-        val strengths = deduplicateSummaryItems(dec.confirmedStrengths)
-        val weaknesses = deduplicateSummaryItems(dec.confirmedWeaknesses)
-        val candidates = deduplicateSummaryItems(dec.candidateExperiments)
+        val strengths = deduplicateNonAwaitingItems(dec.confirmedStrengths, ::isAwaitingOrZeroSampleItem)
+        val weaknesses = deduplicateNonAwaitingItems(dec.confirmedWeaknesses, ::isAwaitingOrZeroSampleItem)
+        val candidates = deduplicateNonAwaitingItems(dec.candidateExperiments, ::isAwaitingOrZeroSampleItem)
 
         // Active Experiments (N > 0 only; never duplicate N=0 awaiting rules)
-        val activeSeenKeys = linkedSetOf<String>()
-        val activeItems = buildList {
-            for (raw in dec.activeExperimentsWithData + dec.activeExperiments) {
-                val cleaned = sanitizeSnapshotText(raw)
-                if (cleaned.isBlank()) continue
-                val key = normalizeEntityKey(cleaned)
-                if (key.isBlank() || key in awaitingKeys || !activeSeenKeys.add(key)) continue
-                val lookup = ruleByKey[key]
-                if (lookup != null && lookup.n <= 0) continue
-                add(cleaned)
-            }
-        }
+        val activeItems = deduplicateNonAwaitingItems(
+            dec.activeExperimentsWithData + dec.activeExperiments,
+            ::isAwaitingOrZeroSampleItem
+        )
 
-        // Do Not Modify (exclude awaiting-data duplicates unless they carry an independent protection reason)
+        // Do Not Modify (exclude awaiting-data / N=0 duplicates unless they carry an independent protection reason)
         val doNotModifySeenKeys = linkedSetOf<String>()
         val doNotModifyItems = buildList {
             for (raw in dec.doNotModify) {
@@ -1337,10 +1387,13 @@ object DiagnosticSnapshotParser {
                 val lower = cleaned.lowercase(Locale.US)
                 if (lower.startsWith("all awaiting-data rules")) continue
                 val key = normalizeEntityKey(cleaned)
-                if (key.isBlank() || !doNotModifySeenKeys.add(key)) continue
-                if (key in awaitingKeys && !hasIndependentProtectionReason(cleaned)) {
+                if (key.isBlank()) continue
+                val isAwaitingOrZero = isAwaitingOrZeroSampleItem(cleaned, key)
+                if (isAwaitingOrZero && !hasIndependentProtectionReason(cleaned)) {
                     continue
                 }
+                val dedupKey = cleaned.lowercase(Locale.US).replace(MULTI_SPACE_REGEX, " ")
+                if (!doNotModifySeenKeys.add(dedupKey)) continue
                 add(cleaned)
             }
         }
@@ -1411,13 +1464,17 @@ object DiagnosticSnapshotParser {
         }
     }
 
-    private fun deduplicateSummaryItems(items: List<String>): List<String> {
+    private fun deduplicateNonAwaitingItems(
+        items: List<String>,
+        isAwaitingOrZeroSample: (cleaned: String, key: String) -> Boolean
+    ): List<String> {
         val seen = linkedSetOf<String>()
         val result = mutableListOf<String>()
         for (item in items) {
             val cleaned = sanitizeSnapshotText(item)
             if (cleaned.isBlank()) continue
             val key = normalizeEntityKey(cleaned)
+            if (key.isBlank() || isAwaitingOrZeroSample(cleaned, key)) continue
             if (seen.add(key)) {
                 result += cleaned
             }
@@ -1426,32 +1483,68 @@ object DiagnosticSnapshotParser {
     }
 
     private fun normalizeEntityKey(raw: String): String {
-        val base = stripTrailingStatParens(raw)
-            .substringBefore(" — ")
-            .substringBefore(" - ")
-            .substringBefore(":")
-            .trim()
+        val base = stripTrailingStatParens(
+            raw
+                .substringBefore(" — ")
+                .substringBefore(" - ")
+                .substringBefore(":")
+                .trim()
+        )
         return base.lowercase(Locale.US).replace(MULTI_SPACE_REGEX, " ")
     }
 
     private fun stripTrailingStatParens(raw: String): String {
         var current = raw.trim()
-        while (current.endsWith(")")) {
-            val openIdx = current.lastIndexOf('(')
-            if (openIdx <= 0) break
-            val inner = current.substring(openIdx + 1, current.length - 1).trim().lowercase(Locale.US)
-            if (inner.startsWith("n=") || inner.startsWith("n =") ||
-                inner.startsWith("effn") || inner == "short" || inner == "long" ||
-                inner.contains("awaiting") || inner.contains("no data") ||
-                inner.contains("insufficient") || inner.startsWith("short,") ||
-                inner.startsWith("long,")
-            ) {
-                current = current.substring(0, openIdx).trim()
-            } else {
-                break
+        while (true) {
+            if (current.endsWith(")")) {
+                val openIdx = current.lastIndexOf('(')
+                if (openIdx <= 0) break
+                val inner = current.substring(openIdx + 1, current.length - 1).trim().lowercase(Locale.US)
+                if (isAwaitingOrStatMetaInner(inner)) {
+                    current = current.substring(0, openIdx).trim()
+                    continue
+                }
+            } else if (current.endsWith("]")) {
+                val openIdx = current.lastIndexOf('[')
+                if (openIdx <= 0) break
+                val inner = current.substring(openIdx + 1, current.length - 1).trim().lowercase(Locale.US)
+                if (isAwaitingOrStatMetaInner(inner)) {
+                    current = current.substring(0, openIdx).trim()
+                    continue
+                }
             }
+            break
         }
         return current
+    }
+
+    private fun isAwaitingOrStatMetaInner(innerLower: String): Boolean {
+        return innerLower.startsWith("n=") ||
+            innerLower.startsWith("n =") ||
+            innerLower.startsWith("effn") ||
+            innerLower == "short" ||
+            innerLower == "long" ||
+            innerLower == "no_data" ||
+            innerLower == "not_evaluable" ||
+            innerLower.contains("awaiting") ||
+            innerLower.contains("no data") ||
+            innerLower.contains("no_data") ||
+            innerLower.contains("not evaluable") ||
+            innerLower.contains("not_evaluable") ||
+            innerLower.contains("insufficient") ||
+            innerLower.contains("n=0") ||
+            innerLower.contains("n = 0") ||
+            innerLower == "0 (0)" ||
+            innerLower.startsWith("short,") ||
+            innerLower.startsWith("long,")
+    }
+
+    private fun hasExplicitAwaitingTag(raw: String): Boolean {
+        return AWAITING_EXPLICIT_MARKER_REGEX.containsMatchIn(raw)
+    }
+
+    private fun hasAwaitingOrZeroSampleMarker(raw: String): Boolean {
+        return AWAITING_OR_ZERO_SAMPLE_REGEX.containsMatchIn(raw)
     }
 
     private fun extractSideFromEntry(raw: String): String? {
@@ -1464,9 +1557,7 @@ object DiagnosticSnapshotParser {
     }
 
     private fun hasIndependentProtectionReason(entry: String): Boolean {
-        val afterBase = entry
-            .replace(TRAILING_AWAITING_PARENS_REGEX, "")
-            .trim()
+        val afterBase = stripTrailingStatParens(entry.trim())
         val reasonPart = when {
             afterBase.contains(":") -> afterBase.substringAfter(":").trim()
             afterBase.contains(" — ") -> afterBase.substringAfter(" — ").trim()
@@ -1479,7 +1570,7 @@ object DiagnosticSnapshotParser {
         val normalizedReason = reasonPart
             .lowercase(Locale.US)
             .replace(AWAITING_REASON_BOILERPLATE_REGEX, "")
-            .trim(' ', ',', ';', '-', '(', ')')
+            .trim(' ', ',', ';', '-', '_', '(', ')', '[', ']')
         return normalizedReason.isNotBlank()
     }
 
@@ -1633,8 +1724,17 @@ object DiagnosticSnapshotParser {
 
     private val LEADING_INT_REGEX = Regex("""^\d+""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
-    private val TRAILING_AWAITING_PARENS_REGEX = Regex("""\s*\((?:short|long|n\s*=\s*0|short,\s*n\s*=\s*0|long,\s*n\s*=\s*0)\)\s*$""", RegexOption.IGNORE_CASE)
-    private val AWAITING_REASON_BOILERPLATE_REGEX = Regex("""\b(?:n\s*=\s*0|awaiting\s+data|awaiting\s+observations?|no\s+data|insufficient\s+sample|low\s+sample|not\s+evaluable|protected\s+until\s+minimum\s+evidence|short|long)\b""")
+    private val AWAITING_EXPLICIT_MARKER_REGEX = Regex(
+        """\b(?:awaiting[\s_-]+observations?|awaiting[\s_-]+data|no[\s_-]+data|not[\s_-]+evaluable)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AWAITING_OR_ZERO_SAMPLE_REGEX = Regex(
+        """\b(?:awaiting[\s_-]+observations?|awaiting[\s_-]+data|no[\s_-]+data|not[\s_-]+evaluable|n\s*=\s*0(?![\d.])|effn\s*=\s*0(?![\d.]))|\b0\s*\(\s*0\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AWAITING_REASON_BOILERPLATE_REGEX = Regex(
+        """\b(?:n\s*=\s*0(?![\d.])|effn\s*=\s*0(?![\d.])|0\s*\(\s*0\s*\)|awaiting[\s_-]+data|awaiting[\s_-]+observations?|no[\s_-]+data|insufficient[\s_-]+(?:sample|observations?|data|evidence)|low[\s_-]+sample|not[\s_-]+evaluable|protected(?:\s+(?:from|against)\s+retuning)?(?:\s+until\s+minimum\s+evidence(?:\s+requirements?\s+(?:are|is)\s+met)?)?|minimum\s+evidence|short|long|enabled|active|rule)\b"""
+    )
     private val SNAPSHOT_BACKTICK_TAG_REGEX = Regex("""`\[([A-Z0-9_]+)]`""")
     private val SNAPSHOT_INLINE_CODE_REGEX = Regex("""`([^`]+)`""")
     private val SNAPSHOT_BOLD_REGEX = Regex("""\*\*([^*]+?)\*\*""")

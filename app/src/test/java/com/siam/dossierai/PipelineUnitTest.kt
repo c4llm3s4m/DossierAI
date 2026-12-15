@@ -11,10 +11,12 @@ import com.siam.dossierai.data.parser.LlmReportDto
 import com.siam.dossierai.data.parser.LmStudioReportParser
 import com.siam.dossierai.data.parser.SampleReports
 import com.siam.dossierai.data.pdf.ReportHtmlBuilder
+import com.siam.dossierai.domain.model.CalloutItem
 import com.siam.dossierai.domain.model.CalloutSection
 import com.siam.dossierai.domain.model.ColumnSemantic
 import com.siam.dossierai.domain.model.DataTableSection
 import com.siam.dossierai.domain.model.ReportDocument
+import com.siam.dossierai.domain.model.Sentiment
 import com.siam.dossierai.ui.ParserMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -1357,6 +1359,145 @@ class PipelineUnitTest {
         assertTrue(html.contains("overflow-wrap: anywhere;"))
         assertTrue(html.contains("table-wide"))
         assertTrue(html.contains("<footer class=\"doc-footer\">"))
+    }
+
+    @Test
+    fun v111_finalResearchDecisionSummary_consolidatesAwaitingDataAndRendersSingleColumnFullWidth() {
+        val snapshotJson = samplePerpRadarAnalyzerExactSnapshotJson()
+            .replace(
+                """"confirmedStrengths": ["Crowded Liquid Exhaustion Fade"],""",
+                """"confirmedStrengths": ["Crowded Liquid Exhaustion Fade", "Zero Strength Probe (n=0)", "Awaiting Observer Rule (awaiting observations)"],"""
+            )
+            .replace(
+                """"confirmedWeaknesses": ["Chasing Longs"],""",
+                """"confirmedWeaknesses": ["Chasing Longs", "Awaiting Observer Rule [AWAITING_OBSERVATIONS]", "Zero Bleed Probe (awaiting observations)"],"""
+            )
+            .replace(
+                """"uncertainLowSample": ["Thin-Ask Micro (effN=14)"],""",
+                """"uncertainLowSample": ["Thin-Ask Micro (effN=14)", "Zero Uncertain Probe (n=0)"],"""
+            )
+            .replace(
+                """"activeExperiments": ["Awaiting Observer Rule"],""",
+                """"activeExperiments": ["Awaiting Observer Rule", "Zero Bleed Probe (n=0)", "Ghost Active Zero (AWAITING_OBSERVATIONS)"],"""
+            )
+            .replace(
+                """"candidateExperiments": ["OI Fade Strict v2"],""",
+                """"candidateExperiments": ["OI Fade Strict v2", "Zero Candidate Probe (AWAITING_OBSERVATIONS)"],"""
+            )
+            .replace(
+                """"doNotModify": ["P4 Weighted Score (>= 60)"],""",
+                """"doNotModify": [
+                    "P4 Weighted Score (>= 60)",
+                    "Awaiting Observer Rule",
+                    "Awaiting Observer Rule (n=0)",
+                    "Awaiting Observer Rule (AWAITING_OBSERVATIONS)",
+                    "Awaiting Observer Rule: protected from retuning until minimum evidence requirements are met",
+                    "Zero Bleed Probe — awaiting observations",
+                    "Awaiting Observer Rule (Manual Benchmark Lock)"
+                ],"""
+            )
+
+        val doc = parser.parse(snapshotJson)
+        val finalSummary = doc.sections
+            .filterIsInstance<CalloutSection>()
+            .first { it.title == "7C. Final Research Decision Summary" }
+
+        assertEquals(
+            listOf(
+                "System Status",
+                "Confirmed Strengths",
+                "Confirmed Weaknesses",
+                "Candidate Experiments",
+                "Active Experiments",
+                "Configured / Awaiting Data",
+                "Do Not Modify"
+            ),
+            finalSummary.items.map { it.label }
+        )
+
+        val byLabel = finalSummary.items.associateBy { it.label }
+
+        val strengths = byLabel.getValue("Confirmed Strengths").value
+        assertTrue(strengths.contains("Crowded Liquid Exhaustion Fade"))
+        assertFalse(strengths.contains("Zero Strength Probe"))
+        assertFalse(strengths.contains("Awaiting Observer Rule"))
+
+        val weaknesses = byLabel.getValue("Confirmed Weaknesses").value
+        assertTrue(weaknesses.contains("Chasing Longs"))
+        assertFalse(weaknesses.contains("Awaiting Observer Rule"))
+        assertFalse(weaknesses.contains("Zero Bleed Probe"))
+
+        val candidates = byLabel.getValue("Candidate Experiments").value
+        assertTrue(candidates.contains("OI Fade Strict v2"))
+        assertFalse(candidates.contains("Zero Candidate Probe"))
+
+        val active = byLabel.getValue("Active Experiments").value
+        assertTrue(active.contains("Crowded Liquid Exhaustion Fade"))
+        assertFalse(active.contains("Awaiting Observer Rule"))
+        assertFalse(active.contains("Zero Bleed Probe"))
+        assertFalse(active.contains("Ghost Active Zero"))
+
+        val awaiting = byLabel.getValue("Configured / Awaiting Data")
+        assertTrue(awaiting.value.contains("Awaiting Observer Rule (SHORT, N=0)"))
+        assertTrue(awaiting.value.contains("Zero Bleed Probe (N=0)"))
+        assertTrue(awaiting.value.contains("Zero Strength Probe (N=0)"))
+        assertTrue(awaiting.value.contains("Zero Uncertain Probe (N=0)"))
+        assertTrue(awaiting.value.contains("Zero Candidate Probe (N=0)"))
+        assertTrue(awaiting.value.contains("Ghost Active Zero (N=0)"))
+        assertEquals(
+            1,
+            Regex("Awaiting Observer Rule").findAll(awaiting.value).count()
+        )
+        assertEquals(
+            "All awaiting-data rules are protected from retuning until minimum evidence requirements are met.",
+            awaiting.detail
+        )
+
+        val doNotModify = byLabel.getValue("Do Not Modify").value
+        assertTrue(doNotModify.contains("P4 Weighted Score (>= 60)"))
+        assertTrue(doNotModify.contains("Awaiting Observer Rule (Manual Benchmark Lock)"))
+        assertFalse(doNotModify.contains("AWAITING_OBSERVATIONS"))
+        assertFalse(doNotModify.contains("(n=0)"))
+        assertFalse(doNotModify.contains("Zero Bleed Probe"))
+        assertFalse(doNotModify.contains("protected from retuning"))
+
+        // Verify ReportHtmlBuilder renders both "Final Research Decision Summary" and "Final Research Decisions"
+        // in a single-column full-width stack with clean wrapping and zero multi-column grid compression
+        val html = htmlBuilder.buildHtml(doc, engineLabel = parser.resolveFastPathEngineLabel(snapshotJson))
+        val summaryStart = html.indexOf("<section class=\"report-section final-summary-section\">")
+        val summaryEnd = html.indexOf("8. Methodology &amp; Metric Definitions")
+        assertTrue(summaryStart in 0 until summaryEnd)
+        val summaryHtml = html.substring(summaryStart, summaryEnd)
+        assertTrue(summaryHtml.contains("final-summary-stack"))
+        assertTrue(summaryHtml.contains("final-summary-card"))
+        assertFalse(summaryHtml.contains("callout-grid-2col"))
+        assertFalse(summaryHtml.contains("callout-grid-3col"))
+        assertTrue(html.contains(".final-summary-stack {"))
+        assertTrue(html.contains("display: block;"))
+        assertTrue(html.contains("word-break: normal;"))
+
+        val altDoc = ReportDocument(
+            title = "Final Decisions Test",
+            sections = listOf(
+                CalloutSection(
+                    title = "Final Research Decisions",
+                    items = listOf(
+                        CalloutItem(
+                            label = "Configured / Awaiting Data",
+                            value = "Rule A (SHORT, N=0) • Rule B (LONG, N=0)",
+                            detail = "All awaiting-data rules are protected from retuning until minimum evidence requirements are met.",
+                            sentiment = Sentiment.NEUTRAL
+                        )
+                    )
+                )
+            )
+        )
+        val altBody = htmlBuilder.buildHtml(altDoc).substringAfter("<body>")
+        assertTrue(altBody.contains("final-summary-section"))
+        assertTrue(altBody.contains("final-summary-stack"))
+        assertTrue(altBody.contains("final-summary-card"))
+        assertFalse(altBody.contains("callout-grid-2col"))
+        assertFalse(altBody.contains("callout-grid-3col"))
     }
 
     private fun samplePerpRadarAnalyzerExactSnapshotJson(): String = """
