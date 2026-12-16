@@ -57,9 +57,24 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        managedDevices {
+            localDevices {
+                create("emulatorApi37") {
+                    device = "Medium Phone"
+                    apiLevel = 37
+                    systemImageSource = "google-atd"
+                    testedAbi = "x86_64"
+                }
+            }
+        }
+    }
     sourceSets {
         getByName("androidTest") {
             resources.directories.add("src/test/resources")
+        }
+        getByName("test") {
+            kotlin.directories.add("../buildSrc/src/main/kotlin/com/siam/devicesafety/core")
         }
     }
     packaging {
@@ -68,6 +83,8 @@ android {
         }
     }
 }
+
+com.siam.devicesafety.gradle.GradleDeviceSafetySupport.configureAppDeviceGuards(project)
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
