@@ -294,6 +294,9 @@ class ResearchWorkspaceComposeTest {
         composeRule.runOnIdle {
             dossierVm.loadSamplePerpRadarReport()
         }
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            dossierVm.uiState.value.previewHtml != null
+        }
         composeRule.waitForIdle()
 
         val originalInput = dossierVm.uiState.value.inputText

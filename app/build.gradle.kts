@@ -63,8 +63,8 @@ android {
                 create("emulatorApi37") {
                     device = "Medium Phone"
                     apiLevel = 37
-                    systemImageSource = "google-atd"
-                    testedAbi = "x86_64"
+                    systemImageSource = "google_apis_playstore"
+                    testedAbi = "arm64-v8a"
                 }
             }
         }
